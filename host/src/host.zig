@@ -1,9 +1,14 @@
 //! galdr host. The platform has no hosted functions: Roc code is pure and the host
 //! calls its three entrypoints (`roc_describe`, `roc_load`, `roc_decide`) with JSON
-//! strings. M1: print the descriptor JSON that `roc_describe` returns.
+//! strings. The agent contract (transport, store, plan/commit) comes from bifrost_host.
+//!
+//! Until M4 serves HTTP: with no arguments, print the descriptor JSON from
+//! `roc_describe`; with `--check-host`, answer one request through bifrost_host's
+//! `App.handle` on an in-memory store, proving it links into the Roc executable.
 const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("roc_platform_abi.zig");
+const bifrost_host = @import("bifrost_host");
 
 pub const std_options: std.Options = .{
     .allow_stack_tracing = false,
@@ -37,9 +42,26 @@ comptime {
 fn __main() callconv(.c) void {}
 
 fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
-    _ = argc;
-    _ = argv;
+    if (argc > 1 and std.mem.eql(u8, std.mem.span(argv[1]), "--check-host")) return checkHost();
     return platformMain();
+}
+
+/// Answer `POST /op/galdr.missing` with no routes: bifrost_host's 404 `unknown_op` envelope.
+fn answerWithoutRoutes(io: std.Io, arena: std.mem.Allocator) !bifrost_host.Response {
+    var store = try bifrost_host.Store.open(":memory:");
+    defer store.close();
+    const app: bifrost_host.App = .{ .io = io, .routes = &.{}, .store = &store };
+    return app.handle(arena, .{ .method = .POST, .path = "/op/galdr.missing", .body = "{}" });
+}
+
+fn checkHost() c_int {
+    var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const res = answerWithoutRoutes(io, arena_state.allocator()) catch return 1;
+    const out = std.fmt.allocPrint(arena_state.allocator(), "{d} {s}\n", .{ res.status, res.body }) catch return 1;
+    std.Io.File.stdout().writeStreamingAll(io, out) catch return 1;
+    return if (res.status == 404) 0 else 1;
 }
 
 fn hostAlloc(length: usize, alignment: usize) callconv(.c) *anyopaque {
@@ -110,4 +132,12 @@ test "RocStr round-trips host bytes through the Roc allocator" {
     const str = abi.RocStr.fromSlice(text, &roc_host);
     defer str.decref(&roc_host);
     try std.testing.expectEqualStrings(text, str.asSlice());
+}
+
+test "bifrost_host answers through App.handle on an in-memory store" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const res = try answerWithoutRoutes(std.testing.io, arena_state.allocator());
+    try std.testing.expectEqual(@as(u16, 404), res.status);
+    try std.testing.expect(std.mem.indexOf(u8, res.body, "\"code\":\"unknown_op\"") != null);
 }

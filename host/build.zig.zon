@@ -2,7 +2,14 @@
     .name = .galdr_host,
     .version = "0.1.0",
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{
+        // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
+        // Pinned by commit; see docs/DECISIONS.md (M3).
+        .bifrost = .{
+            .url = "git+https://github.com/aoprisan/bifrost#a9c66ca4be21f442b818444a1352910ab05f993d",
+            .hash = "bifrost-0.0.1-IQych-eJAQCz0IshVtJkYWcEgwltCLcDFVk5IAWGfcBS",
+        },
+    },
     .fingerprint = 0x71de07ab6fb33504,
     .paths = .{
         "build.zig",

@@ -65,9 +65,10 @@ const RocTarget = enum {
 };
 
 /// All cross-compilation targets for `zig build`
+/// x64win is left out: bifrost_host compiles SQLite's C source, which needs libc
+/// headers Zig does not ship for the msvc ABI (docs/DECISIONS.md, M3).
 const all_targets = [_]RocTarget{
     .x64mac,
-    .x64win,
     .x64musl,
     .x64v1musl,
     .arm64mac,
@@ -154,6 +155,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/host.zig"),
             .target = native_target,
             .optimize = optimize,
+            .imports = &.{.{ .name = "bifrost_host", .module = b.dependency("bifrost", .{ .target = native_target, .optimize = optimize }).module("bifrost_host") }},
         }),
     });
     test_step.dependOn(&b.addRunArtifact(host_tests).step);
@@ -196,6 +198,7 @@ fn buildHostLib(
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
 ) *std.Build.Step.Compile {
+    const bifrost_host = b.dependency("bifrost", .{ .target = target, .optimize = optimize }).module("bifrost_host");
     const host_lib = b.addLibrary(.{
         .name = "host",
         .linkage = .static,
@@ -205,6 +208,7 @@ fn buildHostLib(
             .optimize = optimize,
             .strip = optimize != .debug,
             .pic = true,
+            .imports = &.{.{ .name = "bifrost_host", .module = bifrost_host }},
         }),
     });
     // Linux gets compiler-rt from the verified runtime; other targets embed it.

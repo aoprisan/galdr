@@ -7,3 +7,4 @@ host/zig-out/
 *.sqlite
 .zig-cache/
 platform/targets/
+zig-pkg/

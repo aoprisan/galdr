@@ -18,7 +18,9 @@ check:
 test: check
     for f in examples/*/main.roc; do roc test "$f"; done
     blueprint run test-host
-    out=$(roc examples/invoicing/main.roc); \
+    roc build examples/invoicing/main.roc --output=invoicing
+    ./invoicing --check-host
+    out=$(./invoicing); \
       grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
       grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
 
@@ -32,7 +34,7 @@ glue roc_src=env_var("ROC_SRC"):
 
 conformance:
     rm -rf .contract && git clone --depth 1 --branch {{contract_tag}} https://github.com/aoprisan/agent-contract .contract
-    roc build examples/invoicing/main.roc --output invoicing
+    roc build examples/invoicing/main.roc --output=invoicing
     AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing & echo $! > .example.pid
     sleep 1
     hurl --test --variable base=http://localhost:8080 --variable run_id=$(date +%s%N) .contract/tests/*.hurl; status=$?; kill $(cat .example.pid); exit $status
