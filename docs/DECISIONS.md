@@ -2,6 +2,10 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-15: bifrost_host pin bumped to `65d1d85` (branch `claude/galdr-aarch64-zig0170`):
+  bifrost's M4 plus the aarch64 `SQLITE_TRANSIENT` fix and `minimum_zig_version = 0.17.0`.
+  All six release targets build again (`arm64musl`, `arm64v1musl`, `arm64mac`, `x64musl`,
+  `x64v1musl`, `x64mac`). This supersedes the aarch64 entry below.
 - 2026-12-15: M3, Zig alignment. The design assumed bifrost_host targets Zig 0.16. By
   now bifrost (branch `claude/sharp-bell-1wjfen`, commit `a9c66ca`) targets 0.17.1, and
   its 35 tests pass unchanged on 0.17.0. galdr therefore stays on the template's 0.17.0
