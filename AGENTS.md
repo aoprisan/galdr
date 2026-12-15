@@ -33,9 +33,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 
 | Command | Does |
 | --- | --- |
-| `just bootstrap` | Clones roc-platform-template-zig into `vendor/template` (once). |
-| `just check` | `roc check` on the platform and examples, `zig build` for the host. |
-| `just test` | Roc `expect` tests + Zig host tests. |
+| `just bootstrap` | Clones roc-platform-template-zig into `vendor/template` (reference) and fetches the locked linker inputs (once). |
+| `just check` | `roc check` on the platform and examples, then builds the native host (`blueprint run build-host`). |
+| `just test` | Roc `expect` tests, Zig host tests, and runs the invoicing app. |
+| `just glue` | Regenerates `host/src/roc_platform_abi.zig` after a platform header change (needs `ROC_SRC`). |
 | `just example` | Runs the invoicing app on :8080. |
 | `just conformance` | Runs the agent-contract suite against it. |
 
@@ -44,7 +45,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M0: template up.** `just bootstrap`, then follow the template README until
       `roc examples/hello_world/main.roc` prints `Hello, World!` from `vendor/template`.
       Write the exact Roc nightly tag into `.roc-version`.
-- [ ] **M1: pure platform.** Copy the template's host and platform into `host/` and
+- [x] **M1: pure platform.** Copy the template's host and platform into `host/` and
       `platform/`. Replace the header with the one in target-api section 1 (`hosted {}`
       empty) and export `roc_describe` returning a constant JSON string. The host prints it.
 - [ ] **M2: Op.define.** Implement `Op`, `Query`, `Effect`, `Id`. Resolve open question 1
