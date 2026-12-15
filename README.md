@@ -16,13 +16,13 @@ one transaction and serves the agent contract. So:
 ```roc
 create_invoice : CreateIn, Loaded -> Try(Decision(CreateOut), [CustomerNotFound, CurrencyMismatch])
 create_invoice = |input, loaded| {
-	customer = loaded.customer.ok_or(CustomerNotFound)?
+	customer = loaded.customer.map_err(|_| CustomerNotFound)?
 	if customer.currency != input.currency {
 		Err(CurrencyMismatch)
 	} else {
 		total = input.lines.fold(0, |sum, line| sum + line.amount_cents)
-		id = Id.derive("inv", input.idempotency_key)
-		Ok({ output: { invoice_id: id, total_cents: total }, effects: [Insert(invoice_row(id, customer, total))] })
+		id = Id.derive("inv", loaded.idempotency_key)
+		Ok({ output: { invoice_id: id, total_cents: total }, effects: [Effect.insert("invoice", id, invoice_row(customer, total))] })
 	}
 }
 ```

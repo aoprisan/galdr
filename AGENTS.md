@@ -8,7 +8,7 @@ first. The agent-contract Hurl suite is the acceptance test.
 
 ```
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
-                   Effect.roc, Id.roc
+                   Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
 examples/invoicing the reference app from agent-contract/reference-app/invoicing.md
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
@@ -48,7 +48,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M1: pure platform.** Copy the template's host and platform into `host/` and
       `platform/`. Replace the header with the one in target-api section 1 (`hosted {}`
       empty) and export `roc_describe` returning a constant JSON string. The host prints it.
-- [ ] **M2: Op.define.** Implement `Op`, `Query`, `Effect`, `Id`. Resolve open question 1
+- [x] **M2: Op.define.** Implement `Op`, `Query`, `Effect`, `Id`. Resolve open question 1
       (JSON codecs). `roc_describe` returns real descriptors for the invoicing ops.
 - [ ] **M3: Zig version alignment.** bifrost_host targets Zig 0.16; the template uses 0.17.
       Either build `bifrost_host` under 0.17 (preferred; coordinate in the bifrost repo) or

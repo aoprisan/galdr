@@ -2,6 +2,39 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-15: M2, open question 1. Roc 0.1 derives parsers and encoders for every type from
+  a *format*'s methods (`a.parser_for(format)`, `a.encoder_for(format)`). Output is encoded
+  with the builtin `Json.to_str`. Input and loaded data are parsed by galdr's own format,
+  `Codec`, not `Json.parse`, for three reasons: (1) a generic function cannot constrain
+  one type variable's `parser_for` at two formats, so `Op.define` could not both
+  `Json.parse` the input and walk its type for a schema; (2) the builtin JSON state type
+  is private, so a format cannot delegate to it; (3) `Json.parse` silently skips unknown
+  fields and reports no path. `Codec` has a `Parse` mode (strict JSON, closed records,
+  JSON Pointer errors) and a `Schema` mode, in which the derived parser runs on no input and
+  each value emits its JSON Schema. Descriptors' schemas therefore come from the types.
+  Tag unions parse but have no schema yet; `Op.check` reports such ops.
+- 2026-12-15: The descriptor shape is galdr's reading of agent-contract section 1, since
+  the agent-contract repository (and its op-descriptor schema) was not reachable from the
+  build session: `{name, doc, input, output, errors: [{code, next: [{op, why}]}], effects,
+  idempotency}`. `roc_describe` wraps them as `{galdr, agent_contract, ops, problems}`;
+  `problems` (from `Op.check`) must be empty before the host serves. Align with
+  `schemas/op-descriptor.schema.json` once it is available.
+- 2026-12-15: `Op.define` takes an `errors` list besides `next`. The descriptor must list
+  every error, and Roc cannot enumerate a tag union's tags. The compiler ties `errors`
+  and `next` to `decide`'s error type, but cannot check that `errors` is exhaustive.
+- 2026-12-15: An op's error type needs at least one tag: the empty union `[]` has no JSON
+  encoder on this nightly.
+- 2026-12-15: The idempotency key reaches `decide` as `loaded.idempotency_key` (with
+  `loaded.now`), not as an input field. The contract sends it as the `Idempotency-Key`
+  header, and closed input schemas would otherwise make callers send it twice.
+- 2026-12-15: `Try.ok_or` is `with_default` in Roc 0.1; the README example now uses
+  `map_err(|_| CustomerNotFound)?`. A record field holding a function is called as
+  `(record.field)(arg)`: `record.field(arg)` is a method call.
+- 2026-12-15: `Id.derive(prefix, key)` is `prefix_` + the first 16 hex digits of
+  SHA-256(`prefix:key`), using the builtin `Crypto.SHA256`.
+- 2026-12-15: The reference app spec (`agent-contract/reference-app/invoicing.md`) was not
+  reachable either; the invoicing example has `customer.create`, `customer.search` and
+  `invoice.create`, inferred from target-api's `next` hints. Revisit when it is available.
 - 2026-12-15: M1 layout. The template's Zig sources live in `host/` and build with
   `zig build --build-file host/build.zig` (blueprint tasks have no working-directory
   option). `host/build.zig` stages libraries into `../platform/targets` and runs the
