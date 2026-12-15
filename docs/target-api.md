@@ -46,6 +46,7 @@ import pf.Op
 import pf.Query
 import pf.Effect
 import pf.Id
+import pf.Check
 
 ops : List(Op)
 ops = [
@@ -54,6 +55,7 @@ ops = [
 		doc: "Create a draft invoice for an existing customer. Amounts are integer cents.",
 		effects: [Write],
 		idempotency: KeyRequired,
+		checks: |input| [Check.items("/lines", input.lines, 1, 100)],
 		load: |input| [Query.by_id("customer", input.customer_id)],
 		decide: create_invoice,
 		errors: [CustomerNotFound, CurrencyMismatch],
@@ -68,6 +70,10 @@ ops = [
 `Op.define` is generic over the input, output and error types and erases them to the JSON
 boundary, so `ops` can be one `List(Op)`. `errors` lists every error tag `decide` can
 return; the compiler checks each tag in `errors` and `next` against `decide`'s error type.
+An op without domain errors declares `errors: []` and uses `Op.NoErrors` as its error
+type. Optional input fields are Roc optional fields (`currency ?: Str`). `checks` states
+rules a type cannot (lengths, ranges, list sizes, allowed strings) with the JSON Pointer
+each one reports as `path` in a 400 `invalid_input`.
 `loaded` is a record: one field per query key (`by_id` gives `Try(row, [NotFound])`, `find`
 gives `List(row)`), plus `now` and `idempotency_key`, which the host adds. The working
 example is `examples/invoicing/main.roc`.
@@ -82,15 +88,16 @@ Decision(out) : {
 
 Effect := [
 	Insert({ table : Str, id : Str, fields : Str }),
-	Update({ table : Str, id : Str, version : U64, fields : Str }),
-	Delete({ table : Str, id : Str, version : U64 }),
+	Update({ table : Str, id : Str, fields : Str }),
+	Delete({ table : Str, id : Str }),
 	External({ service : Str, request : Str }),
 	Money({ amount_cents : U64, currency : Str, to : Str }),
 ]
 ```
 
 `fields` and `request` hold JSON text. Build effects with `Effect.insert(table, id, row)`,
-`Effect.update`, `Effect.delete`, `Effect.external` and `Effect.money`; `row` is any
+`Effect.update(table, id, fields)` (sets those fields), `Effect.delete`, `Effect.external`
+and `Effect.money`; `row` is any
 record and is stored as its JSON encoding.
 
 The host rejects any effect whose class is not in the op's `effects` list, and any

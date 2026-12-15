@@ -2,11 +2,37 @@
 
 Newest first: date, decision, why.
 
-- 2026-12-15: M4 acceptance. The agent-contract repo (with `04-errors.hurl` and
-  `05-plan-commit.hurl`) is not reachable from the session that did M4, so
-  `tests/contract/` holds galdr's own Hurl files for contract sections 3-5, written from
-  `docs/agent-contract.md`. `just test` serves the app on a fresh database and runs them.
-  `just conformance` still runs the real suite; M4 is ticked only once it passes.
+- 2026-12-15: M4 acceptance. The contract lives in `aoprisan/agents-web-framework` (its
+  README calls it agent-contract); the justfile pins it by commit (`contract_ref`, no
+  tags yet) and `just test` runs the suite files galdr passes (`contract_passing`: 03, 04,
+  05). galdr's interim Hurl stand-ins are gone. `docs/agent-contract.md` is synced to the
+  pinned commit. The suite runs its files in parallel against one server.
+- 2026-12-15: Invoice numbers are `INV-` plus the invoice id's hex, not a sequence. A
+  shared counter row is read by every `invoice.issue` plan, so issuing any invoice made
+  every other open plan `plan_stale`, which failed 05 whenever 04 ran beside it. A
+  sequence needs either a counter outside the plan's read set or numbers assigned at
+  commit, which the contract's "commit returns the plan's data" rules out.
+- 2026-12-15: `examples/invoicing` implements the full reference app (six ops). Optional
+  input fields are Roc 0.1 optional fields (`vat_code ?: Str`): derived parsers leave them
+  absent, and Codec's schema mode now finds them by probing (one pass per field, left
+  out) so they are not `required`. Enums such as `currency` are `Str` plus
+  `Check.one_of`: Codec cannot write a schema for a tag union, so a tag-union field would
+  make the op's descriptor fail. The schemas do not yet carry the `checks` (lengths,
+  ranges, enums); M5's discovery work decides how.
+- 2026-12-15: `Op.define` takes `checks : input -> List(Check)` (module `Check`: `length`,
+  `range`, `at_least`, `items`, `one_of`, `when_present`, `each`). The first failure is a
+  400 `invalid_input` with the check's JSON Pointer, after parsing and before any query.
+- 2026-12-15: `Op.NoErrors` (`[NoErrors]`) is the error type of an op with `errors: []`:
+  the empty union still has no JSON encoder, and the reference app has two ops with no
+  domain errors.
+- 2026-12-15: `Effect.update(table, id, fields)` sets the given fields and keeps the
+  rest; `update` and `delete` lost their `version`. Load, decide and apply share one
+  serialised transaction, so a live call cannot act on a stale row, and plans get
+  `plan_stale` from the rows their `Tx` read. `Query.all(key, table)` loads a whole table
+  (up to the host's 10 000-row scan limit) for filters `find` cannot express.
+- 2026-12-15: Ops declaring `money` or `irreversible` answer 501 `not_implemented` unless
+  the host runs with `AGENT_CONTRACT_AUTO_APPROVE=1`: the contract's 202 approval flow
+  does not exist yet (M5). The conformance suite sets the variable.
 - 2026-12-15: The host's CLI: no argument serves (`PORT`, default 8080; `GALDR_DB`,
   default `app.sqlite`); `--describe` prints the descriptors; `--check-host` runs every
   op once through the real Roc entrypoints under a leak-checking allocator. It found no
@@ -16,8 +42,7 @@ Newest first: date, decision, why.
   `effects` before any is applied; a mismatch is a 500 `internal` whose `detail` names the
   class to add. Insert/Update/Delete go through bifrost_host's `Tx`, so they share the
   request's SQLite transaction and are only recorded in plan mode. `External` and `Money`
-  answer 501 `not_implemented` until approvals and jobs exist. An Update/Delete `version`
-  is not checked yet; plan/commit staleness comes from the `Tx` reads.
+  effects answer 501 `not_implemented` until approvals and jobs exist.
 - 2026-12-15: `loaded` as the host builds it: a `by_id` query gives `{"Ok": row}` or
   `{"Err": "NotFound"}`; a `find` gives the rows whose field equals the value as a string
   (committed rows only, scanning at most 10 000). The host adds `idempotency_key` (`""`

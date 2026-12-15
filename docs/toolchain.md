@@ -2,7 +2,7 @@
 
 Pinned versions: Roc nightly in `.roc-version`, roc-blueprint 0.13.0 (it supplies Zig
 0.17.0 and the template's `roc-stable`), plus `just`, `zstd`, `gh`, `zip`/`unzip`, and [Hurl](https://hurl.dev) (`just test` runs
-`tests/contract/*.hurl` against the served example; CI installs it with
+the contract suite's passing files against the served example; CI installs it with
 `gacts/install-hurl`, a sandbox can unpack the release tarball from GitHub).
 
 ```sh

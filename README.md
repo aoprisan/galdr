@@ -17,7 +17,8 @@ one transaction and serves the agent contract. So:
 create_invoice : CreateIn, Loaded -> Try(Decision(CreateOut), [CustomerNotFound, CurrencyMismatch])
 create_invoice = |input, loaded| {
 	customer = loaded.customer.map_err(|_| CustomerNotFound)?
-	if customer.currency != input.currency {
+	currency = input.?currency ?? "EUR"
+	if customer.currency != currency {
 		Err(CurrencyMismatch)
 	} else {
 		total = input.lines.fold(0, |sum, line| sum + line.amount_cents)
@@ -27,10 +28,11 @@ create_invoice = |input, loaded| {
 }
 ```
 
-galdr implements [agent-contract](https://github.com/aoprisan/agent-contract) v0.1. Its host
+galdr implements [agent-contract](https://github.com/aoprisan/agents-web-framework) v0.1. Its host
 reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).
 
 ## Status
 
-Pre-alpha design. Start with `AGENTS.md`; the target API is in `docs/target-api.md`;
+Pre-alpha. `just example` serves the reference invoicing app on :8080; it passes the
+contract's envelope, error and plan/commit tests. Start with `AGENTS.md`; the target API is in `docs/target-api.md`;
 toolchain setup is in `docs/toolchain.md`.

@@ -10,8 +10,7 @@ first. The agent-contract Hurl suite is the acceptance test.
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
                    Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
-examples/invoicing the reference app from agent-contract/reference-app/invoicing.md
-tests/contract/    Hurl tests galdr runs against the served example (`just test`)
+examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -39,7 +38,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just test` | Roc `expect` tests, Zig host tests, and runs the invoicing app. |
 | `just glue` | Regenerates `host/src/roc_platform_abi.zig` after a platform header change (needs `ROC_SRC`). |
 | `just example` | Runs the invoicing app on :8080. |
-| `just conformance` | Runs the agent-contract suite against it. |
+| `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
 
 ## Milestones
 
@@ -55,11 +54,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       builds on the template's 0.17.0 for all six targets; the host depends on it by pinned
       commit and `--check-host` runs `App.handle` from the Roc-built binary. The one open
       ask for bifrost (a stable tag) is in `docs/bifrost-coordination.md`.
-- [ ] **M4: serve.** Host wires `bifrost_host` transport and store to `roc_load` /
+- [x] **M4: serve.** Host wires `bifrost_host` transport and store to `roc_load` /
       `roc_decide`, applies effects in one SQLite transaction, enforces effect classes.
-      `04-errors.hurl` and `05-plan-commit.hurl` pass. *Status:* implemented; galdr's own
-      Hurl files for those sections (`tests/contract/`) pass in `just test`. Ticked once
-      `just conformance` can run the agent-contract suite (repo access pending).
+      `04-errors.hurl` and `05-plan-commit.hurl` pass (and `03-envelope.hurl`); `just test`
+      runs them from the pinned suite.
 - [ ] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
       Whole suite passes.
 - [ ] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
