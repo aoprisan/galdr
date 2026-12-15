@@ -2,6 +2,7 @@ import JsonText
 import Codec
 import Query
 import Effect
+import Check
 
 ## An operation: the one declaration every agent-facing artifact is generated from.
 ##
@@ -15,16 +16,22 @@ Op := {
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
+	## The error type of an op with no domain errors (declare `errors: []`). Roc 0.1
+	## cannot encode the empty union `[]`, so this stands in for it; never return it.
+	NoErrors : [NoErrors]
+
 	## Declare an operation.
 	##
 	## - `effects`: the classes of effect `decide` may return (`Read` for none).
 	## - `idempotency`: `None` for read-only ops, `KeyRequired` otherwise.
+	## - `checks`: rules on the parsed input a type cannot state (`Check`); the first
+	##   failure is a 400 `invalid_input` before any query runs.
 	## - `load`: the queries to run for an input; results arrive in `decide`'s `loaded`,
 	##   with `now` (RFC 3339) and `idempotency_key` added by the host.
 	## - `errors`: every domain error `decide` can return.
 	## - `next`: per error, ops that help fix it.
 	define = |decl| {
-		same_types(decl.load, decl.decide, decl.errors, decl.next)
+		same_types(decl.checks, decl.load, decl.decide, decl.errors, decl.next)
 		input_schema = Codec.schema_of_arg(decl.load)
 		output_schema = Codec.schema_of_output(decl.decide)
 		error_names = decl.errors.map(|e| JsonText.tag(Json.to_str(e)).name)
@@ -69,7 +76,11 @@ Op := {
 			next_ops: next.map(|n| n.op),
 			load: |input_json|
 				match Codec.parse(input_json) {
-					Ok(input) => JsonText.object([("ok", "true"), ("queries", JsonText.array((decl.load)(input).map(Query.to_json)))])
+					Ok(input) =>
+						match Check.first_failure((decl.checks)(input)) {
+							Ok(failure) => invalid(Invalid(failure))
+							Err(AllPass) => JsonText.object([("ok", "true"), ("queries", JsonText.array((decl.load)(input).map(Query.to_json)))])
+						}
 					Err(err) => invalid(err)
 				},
 			decide: |input_json, loaded_json|
@@ -125,8 +136,8 @@ Op := {
 ## Ties `load`'s input to `decide`'s, and the element types of `errors` and `next` to
 ## `decide`'s error type, so the compiler rejects an error tag `decide` cannot return.
 ## Only the types matter.
-same_types : (input -> List(Query)), (input, _loaded -> Try(_decision, err)), List(err), List({ error : err, op : Str, why : Str }) -> {}
-same_types = |_, _, _, _| {}
+same_types : (input -> List(Check)), (input -> List(Query)), (input, _loaded -> Try(_decision, err)), List(err), List({ error : err, op : Str, why : Str }) -> {}
+same_types = |_, _, _, _, _| {}
 
 valid_name : Str -> Bool
 valid_name = |name| {
@@ -169,7 +180,7 @@ test_decide : TestIn, {} -> Try({ output : { id : Str }, effects : List(Effect) 
 test_decide = |input, {}| Ok({ output: { id: input.id }, effects: [] })
 
 test_op = |name, effects, idempotency, next|
-	Op.define({ name, doc: "Test op.", effects, idempotency, load: |_| [], decide: test_decide, errors: [Gone], next })
+	Op.define({ name, doc: "Test op.", effects, idempotency, checks: |_| [], load: |_| [], decide: test_decide, errors: [Gone], next })
 
 expect Op.check([test_op("thing.get", [Read], None, [])]) == []
 
@@ -186,3 +197,8 @@ expect Op.check([test_op("thing.get", [Read], None, [{ error: Gone, op: "thing.f
 expect Op.decide(test_op("thing.get", [Read], None, []), "{\"id\":\"a\"}", "{}") == "{\"ok\":true,\"output\":{\"id\":\"a\"},\"effects\":[]}"
 
 expect Op.decide(test_op("thing.get", [Read], None, []), "{\"id\":\"a\",\"x\":1}", "{}") == "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"unknown field x\",\"path\":\"/x\"}}"
+
+expect {
+	op = Op.define({ name: "thing.get", doc: "Test op.", effects: [Read], idempotency: None, checks: |input| [Check.length("/id", input.id, 1, 3)], load: |_| [], decide: test_decide, errors: [Gone], next: [] })
+	Op.load(op, "{\"id\":\"abcd\"}") == "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"must be 1 to 3 characters, got 4\",\"path\":\"/id\"}}"
+}

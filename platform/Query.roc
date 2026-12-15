@@ -5,9 +5,11 @@ import JsonText
 ##
 ## - `by_id` loads `Ok(row)` or `Err(NotFound)`, JSON `{"Ok":{...}}` / `{"Err":"NotFound"}`.
 ## - `find` loads the list of rows whose `field` equals `value`.
+## - `all` loads every row of the table (up to the host's scan limit), ordered by id.
 Query := [
 	ById({ key : Str, table : Str, id : Str }),
 	Find({ key : Str, table : Str, field : Str, value : Str }),
+	All({ key : Str, table : Str }),
 ].{
 	## Load one row by id, under the key `table`.
 	by_id : Str, Str -> Query
@@ -17,6 +19,10 @@ Query := [
 	find : Str, Str, Str, Str -> Query
 	find = |key, table, field, value| Find({ key, table, field, value })
 
+	## Load every row of `table`, under `key`; filter in `decide`.
+	all : Str, Str -> Query
+	all = |key, table| All({ key, table })
+
 	## The query as the host reads it.
 	to_json : Query -> Str
 	to_json = |query|
@@ -25,6 +31,8 @@ Query := [
 				JsonText.object([("kind", JsonText.str("by_id")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("id", JsonText.str(id))])
 			Find({ key, table, field, value }) =>
 				JsonText.object([("kind", JsonText.str("find")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("field", JsonText.str(field)), ("value", JsonText.str(value))])
+			All({ key, table }) =>
+				JsonText.object([("kind", JsonText.str("all")), ("key", JsonText.str(key)), ("table", JsonText.str(table))])
 		}
 }
 

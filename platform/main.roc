@@ -2,7 +2,7 @@ platform ""
 	requires {
 		ops : List(Op)
 	}
-	exposes [Op, Query, Effect, Id]
+	exposes [Op, Query, Effect, Id, Check]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
@@ -24,6 +24,7 @@ import Op
 import Query
 import Effect
 import Id
+import Check
 import JsonText
 
 ## Every op descriptor, plus contract problems, as JSON. Called once by the host at
