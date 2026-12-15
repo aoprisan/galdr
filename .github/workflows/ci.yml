@@ -4,9 +4,9 @@ on:
   push:
   pull_request:
 
-# Toolchain follows vendor/template/.github/workflows/release.yml: setup-roc installs the
-# Roc nightly pinned in .roc-version and setup-blueprint installs roc-blueprint, which
-# supplies the template's Zig (0.17.0) once a Blueprint.roc exists (milestone M1).
+# Toolchain follows roc-platform-template-zig's release workflow: setup-roc installs the
+# Roc nightly pinned in .roc-version; setup-blueprint installs roc-blueprint, which fetches
+# the Zig named in Blueprint.roc and Blueprint.lock.
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -23,11 +23,15 @@ jobs:
       - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@86da266d92548efca10d67361fe1a2ec3436b72a
         with:
           version: "0.13.0"
+      - uses: actions/cache@v4
+        with:
+          path: .zig-cache/linker-inputs
+          key: linker-inputs-${{ runner.os }}-${{ hashFiles('link-inputs.lock.json') }}
       - name: Toolchain versions
         run: roc version && blueprint --version
+      - name: Linker inputs
+        run: blueprint run fetch-link-inputs
       - name: Check
-        if: hashFiles('platform/main.roc') != ''
         run: just check
       - name: Test
-        if: hashFiles('platform/main.roc') != ''
         run: just test

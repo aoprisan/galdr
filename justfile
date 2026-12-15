@@ -4,24 +4,29 @@ contract_tag := "main"
 
 default: check test
 
-# One-time: fetch the Roc 0.1 Zig platform template to build from
+# One-time: fetch the Roc 0.1 Zig platform template (reference only) and the locked linker inputs
 bootstrap:
     mkdir -p vendor
     test -d vendor/template || git clone --depth 1 https://github.com/lukewilliamboswell/roc-platform-template-zig vendor/template
-    @echo "Next: follow vendor/template/README.md (roc nightly + roc-blueprint), then milestone M1."
+    blueprint run fetch-link-inputs
 
 check:
-    @test -f platform/main.roc || { echo "platform/main.roc missing: do milestones M0 and M1 first"; exit 1; }
     roc check platform/main.roc
     for f in examples/*/main.roc; do roc check "$f"; done
-    cd host && zig build
+    blueprint run build-host
 
-test:
+test: check
     for f in examples/*/main.roc; do roc test "$f"; done
-    cd host && zig build test
+    blueprint run test-host
+    roc examples/invoicing/main.roc | grep -q '"galdr"' || { echo "host did not print the roc_describe JSON"; exit 1; }
 
 example:
     roc examples/invoicing/main.roc
+
+# Regenerate host/src/roc_platform_abi.zig after changing the platform header.
+# ROC_SRC: a roc-lang/roc checkout at the commit named in .roc-version.
+glue roc_src=env_var("ROC_SRC"):
+    roc glue {{roc_src}}/src/glue/src/ZigGlue.roc host/src platform/main.roc
 
 conformance:
     rm -rf .contract && git clone --depth 1 --branch {{contract_tag}} https://github.com/aoprisan/agent-contract .contract
