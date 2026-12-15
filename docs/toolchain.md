@@ -1,13 +1,15 @@
 # Toolchain setup
 
 Pinned versions: Roc nightly in `.roc-version`, roc-blueprint 0.13.0 (it supplies Zig
-0.17.0 and the template's `roc-stable`), plus `just`, `zstd`, `gh`, `zip`/`unzip`.
+0.17.0 and the template's `roc-stable`), plus `just`, `zstd`, `gh`, `zip`/`unzip`, and [Hurl](https://hurl.dev) (`just test` runs
+`tests/contract/*.hurl` against the served example; CI installs it with
+`gacts/install-hurl`, a sandbox can unpack the release tarball from GitHub).
 
 ```sh
 just bootstrap      # template into vendor/template (reference), then locked linker inputs
 just check          # roc check + native host build into platform/targets
-just test           # roc expects, host tests, runs examples/invoicing
-just example        # prints the roc_describe JSON
+just test           # roc expects, host tests, --check-host, Hurl tests against the server
+just example        # serves examples/invoicing on :8080 (./invoicing --describe prints descriptors)
 ```
 
 The template itself still runs the same way (`cd vendor/template && blueprint run

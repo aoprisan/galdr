@@ -2,6 +2,30 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-15: M4 acceptance. The agent-contract repo (with `04-errors.hurl` and
+  `05-plan-commit.hurl`) is not reachable from the session that did M4, so
+  `tests/contract/` holds galdr's own Hurl files for contract sections 3-5, written from
+  `docs/agent-contract.md`. `just test` serves the app on a fresh database and runs them.
+  `just conformance` still runs the real suite; M4 is ticked only once it passes.
+- 2026-12-15: The host's CLI: no argument serves (`PORT`, default 8080; `GALDR_DB`,
+  default `app.sqlite`); `--describe` prints the descriptors; `--check-host` runs every
+  op once through the real Roc entrypoints under a leak-checking allocator. It found no
+  leak with the host handing its argument strings to Roc and releasing only the result,
+  so entrypoints take ownership of their arguments, as hosted functions do.
+- 2026-12-15: Effects. Every effect's class is checked against the op's declared
+  `effects` before any is applied; a mismatch is a 500 `internal` whose `detail` names the
+  class to add. Insert/Update/Delete go through bifrost_host's `Tx`, so they share the
+  request's SQLite transaction and are only recorded in plan mode. `External` and `Money`
+  answer 501 `not_implemented` until approvals and jobs exist. An Update/Delete `version`
+  is not checked yet; plan/commit staleness comes from the `Tx` reads.
+- 2026-12-15: `loaded` as the host builds it: a `by_id` query gives `{"Ok": row}` or
+  `{"Err": "NotFound"}`; a `find` gives the rows whose field equals the value as a string
+  (committed rows only, scanning at most 10 000). The host adds `idempotency_key` (`""`
+  without one) and `now` (request time, RFC 3339 UTC). `loaded` is parsed leniently, so a
+  type names only the fields it needs; input stays strict.
+- 2026-12-15: bifrost_host's `Route.call` is a plain function pointer with no context, so
+  the host gives each op one of 256 comptime trampolines indexing the op table built from
+  `roc_describe`. An app with more ops is refused at startup.
 - 2026-12-15: bifrost_host pin bumped to `65d1d85` (branch `claude/galdr-aarch64-zig0170`):
   bifrost's M4 plus the aarch64 `SQLITE_TRANSIENT` fix and `minimum_zig_version = 0.17.0`.
   All six release targets build again (`arm64musl`, `arm64v1musl`, `arm64mac`, `x64musl`,

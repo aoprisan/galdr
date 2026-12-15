@@ -11,6 +11,7 @@ platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query
                    Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
 examples/invoicing the reference app from agent-contract/reference-app/invoicing.md
+tests/contract/    Hurl tests galdr runs against the served example (`just test`)
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -56,7 +57,9 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       ask for bifrost (a stable tag) is in `docs/bifrost-coordination.md`.
 - [ ] **M4: serve.** Host wires `bifrost_host` transport and store to `roc_load` /
       `roc_decide`, applies effects in one SQLite transaction, enforces effect classes.
-      `04-errors.hurl` and `05-plan-commit.hurl` pass.
+      `04-errors.hurl` and `05-plan-commit.hurl` pass. *Status:* implemented; galdr's own
+      Hurl files for those sections (`tests/contract/`) pass in `just test`. Ticked once
+      `just conformance` can run the agent-contract suite (repo access pending).
 - [ ] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
       Whole suite passes.
 - [ ] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
