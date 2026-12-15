@@ -25,19 +25,39 @@ import Op
 import Query
 import Effect
 import Id
+import JsonText
 
-## Every op descriptor as JSON. Called once by the host at startup.
-## M1: a constant; M2 derives it from `ops`.
+## Every op descriptor, plus contract problems, as JSON. Called once by the host at
+## startup; the host refuses to serve while `problems` is not empty.
 describe_for_host : {} -> Str
-describe_for_host = |{}| "{\"galdr\":\"0.1.0\",\"agent_contract\":\"0.1\",\"ops\":[]}"
+describe_for_host = |{}|
+	JsonText.object(
+		[
+			("galdr", JsonText.str("0.1.0")),
+			("agent_contract", JsonText.str("0.1")),
+			("ops", JsonText.array(ops.map(Op.descriptor))),
+			("problems", JsonText.array(Op.check(ops).map(JsonText.str))),
+		],
+	)
 
-## Op name and input JSON -> queries JSON, or error JSON. Implemented in M2.
+## Op name, input JSON -> queries JSON, or error JSON.
 load_for_host : Str, Str -> Str
-load_for_host = |_op, _input| not_implemented
+load_for_host = |name, input|
+	match find(name) {
+		Ok(op) => Op.load(op, input)
+		Err(NotFound) => unknown_op(name)
+	}
 
-## Op name, input JSON and loaded JSON -> decision JSON. Implemented in M2.
+## Op name, input JSON, loaded JSON -> decision JSON, or error JSON.
 decide_for_host : Str, Str, Str -> Str
-decide_for_host = |_op, _input, _loaded| not_implemented
+decide_for_host = |name, input, loaded|
+	match find(name) {
+		Ok(op) => Op.decide(op, input, loaded)
+		Err(NotFound) => unknown_op(name)
+	}
 
-not_implemented : Str
-not_implemented = "{\"ok\":false,\"error\":{\"code\":\"internal\",\"title\":\"Not implemented yet\"}}"
+find : Str -> Try(Op, [NotFound])
+find = |name| ops.find_first(|op| Op.name(op) == name)
+
+unknown_op : Str -> Str
+unknown_op = |name| JsonText.object([("ok", "false"), ("error", JsonText.object([("code", JsonText.str("unknown_op")), ("title", JsonText.str("No operation named ${name}"))]))])

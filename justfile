@@ -18,7 +18,9 @@ check:
 test: check
     for f in examples/*/main.roc; do roc test "$f"; done
     blueprint run test-host
-    roc examples/invoicing/main.roc | grep -q '"galdr"' || { echo "host did not print the roc_describe JSON"; exit 1; }
+    out=$(roc examples/invoicing/main.roc); \
+      grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
+      grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
 
 example:
     roc examples/invoicing/main.roc
