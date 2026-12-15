@@ -32,5 +32,11 @@ so prefill the caches with curl; each tool still verifies what it finds:
   `.zig-cache/linker-inputs/<targets.all.sha256>/archive.tar.gz` at the repository root
   (check the sha256), untar it into `tree/` beside it, then run
   `blueprint run fetch-link-inputs`, which re-verifies and reuses it.
+- **Zig packages** (bifrost and its dependencies, in `host/build.zig.zon`): Zig 0.17
+  unpacks them into `host/zig-pkg/<hash>/`. Clone each git dependency at its pinned commit
+  with plain `git` (or `curl` a URL one), run `zig fetch <dir or file>` and check that it
+  prints the pinned hash, then copy the tree to `host/zig-pkg/<hash>/`. The SQLite zip
+  unpacks with an extra `sqlite-amalgamation-3490200/` level; move its files up one level
+  (see `docs/bifrost-coordination.md`, item 3). Needs `www.sqlite.org` allowed.
 - **`blueprint update`** downloads every system's Zig to record digests, so it cannot run
   behind such a proxy; see DECISIONS.md for how `Blueprint.lock` was produced.

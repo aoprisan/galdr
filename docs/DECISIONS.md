@@ -2,6 +2,27 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-15: M3, Zig alignment. The design assumed bifrost_host targets Zig 0.16. By
+  now bifrost (branch `claude/sharp-bell-1wjfen`, commit `a9c66ca`) targets 0.17.1, and
+  its 35 tests pass unchanged on 0.17.0. galdr therefore stays on the template's 0.17.0
+  and depends on `bifrost_host` as a Zig package (`git+https` URL pinned by commit and
+  hash in `host/build.zig.zon`). Nothing is vendored. Zig 0.17.0 does not enforce
+  bifrost's declared `minimum_zig_version = 0.17.1`. The fixes galdr needs from bifrost
+  are in `docs/bifrost-coordination.md`.
+- 2026-12-15: The host imports `bifrost_host` into every target build and the host test
+  module. Until M4 serves HTTP, `invoicing --check-host` answers one request through
+  `App.handle` on an in-memory SQLite store, and `just test` runs it. That proves
+  bifrost_host, httpz and SQLite link into a Roc-built executable.
+- 2026-12-15: `x64win` is no longer a galdr target. bifrost_host compiles SQLite's C
+  source, which needs libc headers that Zig lacks for x86_64-windows-msvc, the ABI of the
+  template's Windows linker inputs.
+- 2026-12-15: The aarch64 targets (`arm64musl`, `arm64v1musl`, `arm64mac`) do not build
+  until bifrost fixes `SQLITE_TRANSIENT` alignment (patch in
+  `docs/bifrost-coordination.md`, verified to fix all three). `just check`/`just test`
+  build only the native x86_64 host and pass; `blueprint run build-release` fails on aarch64
+  until the pin is bumped.
+- 2026-12-15: `roc build` takes `--output=path`, not `--output path`; the conformance
+  recipe is fixed.
 - 2026-12-15: M2, open question 1. Roc 0.1 derives parsers and encoders for every type from
   a *format*'s methods (`a.parser_for(format)`, `a.encoder_for(format)`). Output is encoded
   with the builtin `Json.to_str`. Input and loaded data are parsed by galdr's own format,

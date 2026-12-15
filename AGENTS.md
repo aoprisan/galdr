@@ -50,9 +50,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       empty) and export `roc_describe` returning a constant JSON string. The host prints it.
 - [x] **M2: Op.define.** Implement `Op`, `Query`, `Effect`, `Id`. Resolve open question 1
       (JSON codecs). `roc_describe` returns real descriptors for the invoicing ops.
-- [ ] **M3: Zig version alignment.** bifrost_host targets Zig 0.16; the template uses 0.17.
-      Either build `bifrost_host` under 0.17 (preferred; coordinate in the bifrost repo) or
-      vendor the needed parts. Record the choice in DECISIONS.md.
+- [x] **M3: Zig version alignment.** bifrost_host (now on Zig 0.17.1) builds unchanged on the
+      template's 0.17.0; the host depends on it by pinned commit and `--check-host` runs
+      `App.handle` from the Roc-built binary. Open asks for bifrost (aarch64 fix, minimum
+      version, a stable tag) are in `docs/bifrost-coordination.md`.
 - [ ] **M4: serve.** Host wires `bifrost_host` transport and store to `roc_load` /
       `roc_decide`, applies effects in one SQLite transaction, enforces effect classes.
       `04-errors.hurl` and `05-plan-commit.hurl` pass.
