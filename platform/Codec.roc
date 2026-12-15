@@ -16,7 +16,8 @@ Codec := [].{
 
 	## `bytes`/`pos`: the input (Parse). `out`: the schema so far (Schema).
 	## `open`: per open list or record, items or fields seen. `path`: JSON Pointer parts.
-	State : { mode : [Parse, Schema], bytes : List(U8), pos : U64, out : Str, open : List(U64), path : List(Str) }
+	## `lenient`: skip unknown record fields instead of rejecting them (loaded data only).
+	State : { mode : [Parse, Schema], lenient : Bool, bytes : List(U8), pos : U64, out : Str, open : List(U64), path : List(Str) }
 
 	Format := [Default].{
 		missing_field : Format, Str -> Err
@@ -208,22 +209,33 @@ Codec := [].{
 					Ok(Done(pop(emit(s, "},\"required\":[${Str.join_with($required, ",")}]}"))))
 				}
 				Parse => {
-					t = ws(s)
-					if peek(t) == '}' {
-						return Ok(Done(pop(advance(t))))
-					}
-					key = read_string(t)?
-					colon = ws(key.rest)
-					if peek(colon) != ':' {
-						return Err(fail(colon, "expected : after field name"))
-					}
-					at_value = set_path(advance(colon), key.value)
-					for f in names.iter() {
-						if f.name() == key.value {
-							return Ok(Field({ field: f, rest: bump(at_value) }))
+					var $t = ws(s)
+					while peek($t) != '}' {
+						key = read_string($t)?
+						colon = ws(key.rest)
+						if peek(colon) != ':' {
+							return Err(fail(colon, "expected : after field name"))
+						}
+						at_value = set_path(advance(colon), key.value)
+						for f in names.iter() {
+							if f.name() == key.value {
+								return Ok(Field({ field: f, rest: bump(at_value) }))
+							}
+						}
+						if !s.lenient {
+							return Err(fail(at_value, "unknown field ${key.value}"))
+						}
+						skipped = ws(skip_value(at_value)?)
+						after = peek(skipped)
+						if after == ',' {
+							$t = ws(advance(skipped))
+						} else if after == '}' {
+							$t = skipped
+						} else {
+							return Err(fail(skipped, "expected , or } in object"))
 						}
 					}
-					Err(fail(at_value, "unknown field ${key.value}"))
+					Ok(Done(pop(advance($t))))
 				}
 			}
 
@@ -305,6 +317,16 @@ Codec := [].{
 		if end.pos < end.bytes.len() Err(fail(end, "unexpected text after the value")) else Ok(parsed.value)
 	}
 
+	## Like `parse`, but records ignore fields the type does not have. For data the host
+	## loads (stored rows, `now`, `idempotency_key`), where the op's type names a subset.
+	parse_lenient : Str -> Try(a, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
+	parse_lenient = |text| {
+		Value : a
+		parsed = Value.parser_for(Format.Default)({ ..start(Parse, text), lenient: Bool.True })?
+		end = ws(parsed.rest)
+		if end.pos < end.bytes.len() Err(fail(end, "unexpected text after the value")) else Ok(parsed.value)
+	}
+
 	## The JSON Schema of the argument type of `f`. `f` is never called.
 	schema_of_arg : (a -> _b) -> Try(Str, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
 	schema_of_arg = |_f| {
@@ -323,7 +345,7 @@ Codec := [].{
 }
 
 start : [Parse, Schema], Str -> Codec.State
-start = |mode, text| { mode, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [] }
+start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [] }
 
 emit : Codec.State, Str -> Codec.State
 emit = |s, text| { ..s, out: Str.concat(s.out, text) }
@@ -375,6 +397,42 @@ literal : Codec.State, Str -> Try(Codec.State, [NoMatch])
 literal = |s, word| {
 	w = Str.to_utf8(word)
 	if s.bytes.sublist({ start: s.pos, len: w.len() }) == w Ok({ ..s, pos: s.pos + w.len() }) else Err(NoMatch)
+}
+
+## Skip one JSON value at the cursor, after whitespace. Checks strings and bracket
+## nesting only; the skipped value is never used.
+skip_value : Codec.State -> Try(Codec.State, Codec.Err)
+skip_value = |s| {
+	var $t = ws(s)
+	var $depth = 0.U64
+	var $started = Bool.False
+	while !$started or $depth > 0 {
+		$started = Bool.True
+		b = peek($t)
+		if b == '"' {
+			str = read_string($t)?
+			$t = str.rest
+		} else if b == '{' or b == '[' {
+			$depth = $depth + 1
+			$t = advance($t)
+		} else if b == '}' or b == ']' {
+			if $depth == 0 {
+				return Err(fail($t, "expected a value"))
+			}
+			$depth = $depth - 1
+			$t = advance($t)
+		} else if $t.pos >= $t.bytes.len() {
+			return Err(fail($t, "unexpected end of input"))
+		} else if [',', ':', ' ', '\t', '\n', '\r'].contains(b) {
+			$t = advance($t)
+		} else {
+			# A number or literal: up to the next delimiter.
+			while $t.pos < $t.bytes.len() and ![',', ':', '}', ']', ' ', '\t', '\n', '\r'].contains(peek($t)) {
+				$t = advance($t)
+			}
+		}
+	}
+	Ok($t)
 }
 
 ## A JSON number token at the cursor, after whitespace.
@@ -543,4 +601,16 @@ expect {
 	parsed : Try(List(Str), Codec.Err)
 	parsed = Codec.parse("[\"\\ud83d\\ude00\", \"a\\\"b\"]")
 	parsed == Ok(["😀", "a\"b"])
+}
+
+expect {
+	parsed : Try({ customer : Try({ id : Str }, [NotFound]), now : Str }, Codec.Err)
+	parsed = Codec.parse_lenient("{\"extra\":[1,{\"a\":\"}\"},null],\"customer\":{\"Ok\":{\"name\":\"x\",\"id\":\"c1\",\"n\":-2.5e3}},\"now\":\"t\",\"k\":true}")
+	parsed == Ok({ customer: Ok({ id: "c1" }), now: "t" })
+}
+
+expect {
+	parsed : Try({ id : Str }, Codec.Err)
+	parsed = Codec.parse_lenient("{\"id\":\"c\",\"x\":}")
+	parsed.is_err()
 }

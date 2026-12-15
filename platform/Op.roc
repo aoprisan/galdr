@@ -76,7 +76,7 @@ Op := {
 				match Codec.parse(input_json) {
 					Err(err) => invalid(err)
 					Ok(input) =>
-						match Codec.parse(loaded_json) {
+						match Codec.parse_lenient(loaded_json) {
 							Err(err) => internal("loaded data does not match the op's loaded type: ${describe_error(err)}")
 							Ok(loaded) =>
 								match (decl.decide)(input, loaded) {
