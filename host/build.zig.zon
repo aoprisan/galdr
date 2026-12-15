@@ -1,0 +1,13 @@
+.{
+    .name = .galdr_host,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .fingerprint = 0x71de07ab6fb33504,
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tools",
+    },
+}
