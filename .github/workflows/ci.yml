@@ -4,17 +4,27 @@ on:
   push:
   pull_request:
 
-# Milestone M0 replaces this placeholder with the template's own setup:
-# roc-blueprint installs the pinned Zig and Roc toolchain, as in
-# vendor/template/.github/workflows. Keep the steps below as the final gate.
+# Toolchain follows vendor/template/.github/workflows/release.yml: setup-roc installs the
+# Roc nightly pinned in .roc-version and setup-blueprint installs roc-blueprint, which
+# supplies the template's Zig (0.17.0) once a Blueprint.roc exists (milestone M1).
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v2
-      - name: Toolchain (TODO M0)
-        run: echo "Install roc nightly from .roc-version and roc-blueprint here" && exit 0
+      - id: pin
+        name: Read pinned Roc nightly
+        run: echo "tag=$(tr -d '[:space:]' < .roc-version)" >> "$GITHUB_OUTPUT"
+      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
+        with:
+          version: nightly
+          nightly-tag: ${{ steps.pin.outputs.tag }}
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@86da266d92548efca10d67361fe1a2ec3436b72a
+        with:
+          version: "0.13.0"
+      - name: Toolchain versions
+        run: roc version && blueprint --version
       - name: Check
         if: hashFiles('platform/main.roc') != ''
         run: just check

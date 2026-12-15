@@ -41,7 +41,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 
 ## Milestones
 
-- [ ] **M0: template up.** `just bootstrap`, then follow the template README until
+- [x] **M0: template up.** `just bootstrap`, then follow the template README until
       `roc examples/hello_world/main.roc` prints `Hello, World!` from `vendor/template`.
       Write the exact Roc nightly tag into `.roc-version`.
 - [ ] **M1: pure platform.** Copy the template's host and platform into `host/` and

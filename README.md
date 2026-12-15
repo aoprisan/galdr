@@ -32,4 +32,5 @@ reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).
 
 ## Status
 
-Pre-alpha design. Start with `AGENTS.md`; the target API is in `docs/target-api.md`.
+Pre-alpha design. Start with `AGENTS.md`; the target API is in `docs/target-api.md`;
+toolchain setup is in `docs/toolchain.md`.
