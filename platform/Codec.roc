@@ -17,7 +17,21 @@ Codec := [].{
 	## `bytes`/`pos`: the input (Parse). `out`: the schema so far (Schema).
 	## `open`: per open list or record, items or fields seen. `path`: JSON Pointer parts.
 	## `lenient`: skip unknown record fields instead of rejecting them (loaded data only).
-	State : { mode : [Parse, Schema], lenient : Bool, bytes : List(U8), pos : U64, out : Str, open : List(U64), path : List(Str) }
+	## Schema mode finds optional fields by probing: `fields` collects every record field's
+	## pointer, a probe leaves out the field at `omit`, and `optional` lists the pointers
+	## whose probe still parsed (see `schema_text`).
+	State : {
+		mode : [Parse, Schema],
+		lenient : Bool,
+		bytes : List(U8),
+		pos : U64,
+		out : Str,
+		open : List(U64),
+		path : List(Str),
+		omit : Str,
+		optional : List(Str),
+		fields : List(Str),
+	}
 
 	Format := [Default].{
 		missing_field : Format, Str -> Err
@@ -194,19 +208,28 @@ Codec := [].{
 		parse_record_field = |_, names, s|
 			match s.mode {
 				Schema => {
-					# Hand the driver each field in turn; after the last, close the object.
-					emitted = top(s)
+					# Hand the driver each field in turn (but the one a probe omits); after the
+					# last, close the object. `top` counts the fields passed so far.
+					var $st = s
 					var $i = 0
 					var $required = []
 					for f in names.iter() {
-						if $i == emitted {
-							sep = if emitted == 0 "" else ","
-							return Ok(Field({ field: f, rest: bump(emit(s, "${sep}${Json.to_str(f.name())}:")) }))
+						pointer = field_pointer(s, f.name())
+						if $i == top($st) {
+							if pointer == s.omit {
+								$st = bump($st)
+							} else {
+								sep = if Str.ends_with($st.out, "{") "" else ","
+								seen = { ..$st, fields: $st.fields.append(pointer) }
+								return Ok(Field({ field: f, rest: bump(set_path(emit(seen, "${sep}${Json.to_str(f.name())}:"), f.name())) }))
+							}
 						}
-						$required = $required.append(Json.to_str(f.name()))
+						if !s.optional.contains(pointer) {
+							$required = $required.append(Json.to_str(f.name()))
+						}
 						$i = $i + 1
 					}
-					Ok(Done(pop(emit(s, "},\"required\":[${Str.join_with($required, ",")}]}"))))
+					Ok(Done(pop(emit($st, "},\"required\":[${Str.join_with($required, ",")}]}"))))
 				}
 				Parse => {
 					var $t = ws(s)
@@ -331,21 +354,35 @@ Codec := [].{
 	schema_of_arg : (a -> _b) -> Try(Str, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
 	schema_of_arg = |_f| {
 		Value : a
-		parsed = Value.parser_for(Format.Default)(start(Schema, ""))?
-		Ok(parsed.rest.out)
+		schema_text(Value.parser_for(Format.Default))
 	}
 
 	## The JSON Schema of the `output` type that `f` decides. `f` is never called.
 	schema_of_output : (_a, _b -> Try({ output : o, effects : _e }, _err)) -> Try(Str, Err) where [o.parser_for : Format -> (State -> Try({ value : o, rest : State }, Err))]
 	schema_of_output = |_f| {
 		Value : o
-		parsed = Value.parser_for(Format.Default)(start(Schema, ""))?
-		Ok(parsed.rest.out)
+		schema_text(Value.parser_for(Format.Default))
 	}
 }
 
 start : [Parse, Schema], Str -> Codec.State
-start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [] }
+start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [], omit: "", optional: [], fields: [] }
+
+## The JSON Schema a derived parser describes. A first pass lists the record fields;
+## a field is optional when the parser still succeeds with that field left out (a
+## required one makes the driver call `missing_field`); the last pass writes `required`
+## without the optional ones.
+schema_text : (Codec.State -> Try({ value : _a, rest : Codec.State }, Codec.Err)) -> Try(Str, Codec.Err)
+schema_text = |parser| {
+	first = parser(start(Schema, ""))?
+	optional = first.rest.fields.keep_if(|pointer| parser({ ..start(Schema, ""), omit: pointer }).is_ok())
+	final = parser({ ..start(Schema, ""), optional })?
+	Ok(final.rest.out)
+}
+
+## The pointer of field `name` in the record being read (the record's own part is last).
+field_pointer : Codec.State, Str -> Str
+field_pointer = |s, name| Str.join_with(s.path.drop_last(1).append(name).map(|part| "/${escape_pointer(part)}"), "")
 
 emit : Codec.State, Str -> Codec.State
 emit = |s, text| { ..s, out: Str.concat(s.out, text) }
@@ -613,4 +650,35 @@ expect {
 	parsed : Try({ id : Str }, Codec.Err)
 	parsed = Codec.parse_lenient("{\"id\":\"c\",\"x\":}")
 	parsed.is_err()
+}
+
+expect {
+	parsed : Try({ query : Str, limit ?: U64 }, Codec.Err)
+	parsed = Codec.parse("{\"query\":\"q\"}")
+	match parsed {
+		Ok(r) => r.query == "q" and r.?limit == Err(MissingField)
+		Err(_) => Bool.False
+	}
+}
+
+expect {
+	parsed : Try({ query : Str, limit ?: U64 }, Codec.Err)
+	parsed = Codec.parse("{\"limit\":7,\"query\":\"q\"}")
+	match parsed {
+		Ok(r) => r.?limit == Ok(7)
+		Err(_) => Bool.False
+	}
+}
+
+expect {
+	f : { query : Str, limit ?: U64, lines : List({ a : Str, b ?: Str }) } -> {}
+	f = |_| {}
+	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":0},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"string\"},\"b\":{\"type\":\"string\"}},\"required\":[\"a\"]}},\"query\":{\"type\":\"string\"}},\"required\":[\"lines\",\"query\"]}")
+}
+
+expect {
+	# Same field name in two nested records: each keeps its own optionality.
+	f : { a : { x : Str }, b : { x ?: Str } } -> {}
+	f = |_| {}
+	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[\"x\"]},\"b\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[]}},\"required\":[\"a\",\"b\"]}")
 }
