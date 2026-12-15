@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: extractions/setup-just@v2
+      - uses: gacts/install-hurl@v1
       - id: pin
         name: Read pinned Roc nightly
         run: echo "tag=$(tr -d '[:space:]' < .roc-version)" >> "$GITHUB_OUTPUT"

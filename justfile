@@ -20,9 +20,18 @@ test: check
     blueprint run test-host
     roc build examples/invoicing/main.roc --output=invoicing
     ./invoicing --check-host
-    out=$(./invoicing); \
+    out=$(./invoicing --describe); \
       grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
       grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
+    just serve-and-hurl tests/contract
+
+# Serve ./invoicing on a fresh database (PORT, default 18080) and run Hurl files against it
+serve-and-hurl dir port="18080":
+    db=$(mktemp -d)/app.sqlite; \
+      PORT={{port}} GALDR_DB="$db" AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing & pid=$!; \
+      trap 'kill $pid 2>/dev/null; rm -rf "$(dirname "$db")"' EXIT; \
+      for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' http://127.0.0.1:{{port}}/_agent/ops && break; sleep 0.1; done; \
+      hurl --test --noproxy '*' --variable base=http://127.0.0.1:{{port}} --variable run_id=$(date +%s%N) {{dir}}/*.hurl
 
 example:
     roc examples/invoicing/main.roc
@@ -35,6 +44,4 @@ glue roc_src=env_var("ROC_SRC"):
 conformance:
     rm -rf .contract && git clone --depth 1 --branch {{contract_tag}} https://github.com/aoprisan/agent-contract .contract
     roc build examples/invoicing/main.roc --output=invoicing
-    AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing & echo $! > .example.pid
-    sleep 1
-    hurl --test --variable base=http://localhost:8080 --variable run_id=$(date +%s%N) .contract/tests/*.hurl; status=$?; kill $(cat .example.pid); exit $status
+    just serve-and-hurl .contract/tests 8080
