@@ -42,6 +42,13 @@ pub const max_ops = 256;
 
 var g_ops: []const OpInfo = &.{};
 var g_runtime: Runtime = undefined;
+var g_options: Options = .{};
+
+pub const Options = struct {
+    /// AGENT_CONTRACT_AUTO_APPROVE: ops with a `money` or `irreversible` effect run
+    /// without a human approval. Set by the conformance suite only.
+    auto_approve: bool = false,
+};
 
 /// The parsed output of `roc_describe`.
 pub const App = struct {
@@ -128,9 +135,10 @@ var route_table: [max_ops]host.Route = undefined;
 
 /// Install the op table and runtime, and return one route per op. Call once before
 /// serving (not thread-safe); the routes read the installed table.
-pub fn install(app: App, runtime: Runtime) []const host.Route {
+pub fn install(app: App, runtime: Runtime, options: Options) []const host.Route {
     g_ops = app.ops;
     g_runtime = runtime;
+    g_options = options;
     for (app.ops, 0..) |op, i| route_table[i] = .{
         .name = op.name,
         .call = trampolines[i],
@@ -166,6 +174,13 @@ const RunError = error{ OutOfMemory, StoreFailed };
 fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     const arena = c.arena;
 
+    // 0. approval: there is no approval flow yet, so such ops run only when auto-approved.
+    if ((op.classes.contains(.money) or op.classes.contains(.irreversible)) and !g_options.auto_approve) {
+        var p = host.Problem.framework(501, "not_implemented", "Human approval is not implemented yet");
+        p.detail = try std.fmt.allocPrint(arena, "\"{s}\" has a money or irreversible effect and needs an approval; galdr has no approval flow yet, so it runs such ops only with AGENT_CONTRACT_AUTO_APPROVE=1", .{op.name});
+        return .{ .err = p };
+    }
+
     // 1. load: input -> queries.
     const load_json = try g_runtime.load(g_runtime.ctx, arena, op.name, c.body);
     const load = parseReply(arena, load_json) orelse return .{ .err = internal("roc_load returned invalid JSON", false) };
@@ -190,15 +205,18 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             } else {
                 w.writeAll("{\"Err\":\"NotFound\"}") catch return error.OutOfMemory;
             }
-        } else if (std.mem.eql(u8, kind, "find")) {
-            const name = strField(q, "field") orelse return .{ .err = internal("find query without field", false) };
-            const value = strField(q, "value") orelse return .{ .err = internal("find query without value", false) };
+        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all")) {
+            const all = std.mem.eql(u8, kind, "all");
+            const name = if (all) "" else strField(q, "field") orelse return .{ .err = internal("find query without field", false) };
+            const value = if (all) "" else strField(q, "value") orelse return .{ .err = internal("find query without value", false) };
             w.writeByte('[') catch return error.OutOfMemory;
             var n: usize = 0;
             for (try c.tx.list(table, find_limit)) |body| {
-                const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
-                const got = strField(row, name) orelse continue;
-                if (!std.mem.eql(u8, got, value)) continue;
+                if (!all) {
+                    const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
+                    const got = strField(row, name) orelse continue;
+                    if (!std.mem.eql(u8, got, value)) continue;
+                }
                 if (n > 0) w.writeByte(',') catch return error.OutOfMemory;
                 w.writeAll(body) catch return error.OutOfMemory;
                 n += 1;
@@ -250,8 +268,9 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             continue;
         }
         const fields = field(e, "fields") orelse return .{ .err = internal("write effect without fields", false) };
-        const body = try std.json.Stringify.valueAlloc(arena, fields, .{});
+        if (fields != .object) return .{ .err = internal("write effect fields is not an object", false) };
         if (std.mem.eql(u8, kind, "insert")) {
+            const body = try std.json.Stringify.valueAlloc(arena, fields, .{});
             c.tx.insert(table, id, body) catch |err| return switch (err) {
                 error.Conflict => blk: {
                     var p = internal("insert of a record that exists", false);
@@ -261,6 +280,13 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 else => |x| x,
             };
         } else {
+            // Update sets the given fields; the row's other fields stay.
+            const current = (try c.tx.get(table, id)) orelse return .{ .err = try missingRecord(arena, op, "update", table, id) };
+            var row = std.json.parseFromSliceLeaky(std.json.Value, arena, current, .{}) catch return .{ .err = internal("stored row is not JSON", false) };
+            if (row != .object) return .{ .err = internal("stored row is not an object", false) };
+            var it = fields.object.iterator();
+            while (it.next()) |kv| try row.object.put(arena, kv.key_ptr.*, kv.value_ptr.*);
+            const body = try std.json.Stringify.valueAlloc(arena, row, .{});
             c.tx.update(table, id, body) catch |err| return switch (err) {
                 error.NotFound => .{ .err = try missingRecord(arena, op, "update", table, id) },
                 else => |x| x,
@@ -410,7 +436,9 @@ const fake_describe =
     \\{"name":"t.put","doc":"","input":{},"output":{},"effects":["write"],"idempotency":"key_required",
     \\ "errors":[{"code":"already_exists","next":[{"op":"t.find","why":"look it up"}]}]},
     \\{"name":"t.find","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
-    \\{"name":"t.sneaky","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]}
+    \\{"name":"t.sneaky","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.all","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.seal","doc":"","input":{},"output":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]}
     \\],"problems":[]}
 ;
 
@@ -422,6 +450,10 @@ const fake = struct {
             const id = strField(v, "id") orelse
                 return "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"missing required field id\",\"path\":\"/id\"}}";
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"queries\":[{{\"kind\":\"by_id\",\"key\":\"row\",\"table\":\"t\",\"id\":\"{s}\"}}]}}", .{id});
+        }
+        if (std.mem.eql(u8, op, "t.all")) return "{\"ok\":true,\"queries\":[{\"kind\":\"all\",\"key\":\"rows\",\"table\":\"t\"}]}";
+        if (std.mem.eql(u8, op, "t.seal")) {
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"queries\":[{{\"kind\":\"by_id\",\"key\":\"row\",\"table\":\"t\",\"id\":\"{s}\"}}]}}", .{strField(v, "id") orelse ""});
         }
         if (std.mem.eql(u8, op, "t.find")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"queries\":[{{\"kind\":\"find\",\"key\":\"rows\",\"table\":\"t\",\"field\":\"name\",\"value\":\"{s}\"}}]}}", .{strField(v, "name") orelse ""});
@@ -439,7 +471,11 @@ const fake = struct {
                 strField(v, "id").?, strField(l, "idempotency_key").?, strField(v, "id").?, input,
             });
         }
-        if (std.mem.eql(u8, op, "t.find")) {
+        if (std.mem.eql(u8, op, "t.seal")) {
+            const v = std.json.parseFromSliceLeaky(std.json.Value, arena, input, .{}) catch unreachable;
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{}},\"effects\":[{{\"kind\":\"update\",\"table\":\"t\",\"id\":\"{s}\",\"fields\":{{\"sealed\":true}}}}]}}", .{strField(v, "id").?});
+        }
+        if (std.mem.eql(u8, op, "t.find") or std.mem.eql(u8, op, "t.all")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"rows\":{s}}},\"effects\":[]}}", .{
                 try std.json.Stringify.valueAlloc(arena, field(l, "rows").?, .{}),
             });
@@ -454,6 +490,10 @@ const Harness = struct {
     app: host.App,
 
     fn init(h: *Harness) !void {
+        return h.initWith(.{});
+    }
+
+    fn initWith(h: *Harness, options: Options) !void {
         h.arena_state = .init(testing.allocator);
         const a = h.arena_state.allocator();
         const described = try parseDescribe(a, fake_describe);
@@ -461,7 +501,7 @@ const Harness = struct {
         g_fixed_now = "2026-12-15T12:00:00Z";
         h.app = .{
             .io = testing.io,
-            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
+            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, options),
             .store = &h.store,
             .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
         };
@@ -490,7 +530,7 @@ test "parseDescribe reads classes, idempotency and errors" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const app = try parseDescribe(arena_state.allocator(), fake_describe);
-    try testing.expectEqual(@as(usize, 3), app.ops.len);
+    try testing.expectEqual(@as(usize, 5), app.ops.len);
     try testing.expect(app.ops[0].key_required and app.ops[0].classes.contains(.write));
     try testing.expectEqualStrings("t.find", app.ops[0].errors[0].next[0].op);
     try testing.expect(!app.ops[1].key_required);
@@ -590,6 +630,28 @@ test "an effect outside the declared classes is refused and nothing is written" 
     try testing.expectEqualStrings("internal", errCode(r));
     try testing.expect(std.mem.indexOf(u8, strField(field(r.v, "error").?, "detail").?, "add write to its effects") != null);
     try testing.expectEqual(@as(i64, 0), try h.store.version("t", "z"));
+}
+
+test "all queries; updates merge fields; irreversible ops need approval" {
+    var h: Harness = undefined;
+    try h.initWith(.{ .auto_approve = true });
+    defer h.deinit();
+    try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.put", "", "k1", "{\"id\":\"x\",\"name\":\"a\"}")).status);
+    try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.put", "", "k2", "{\"id\":\"y\",\"name\":\"b\"}")).status);
+    const all = try h.post("/op/t.all", "", null, "{}");
+    try testing.expectEqual(@as(usize, 2), field(field(all.v, "data").?, "rows").?.array.items.len);
+
+    try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.seal", "", "k3", "{\"id\":\"x\"}")).status);
+    const rows = field(field((try h.post("/op/t.find", "", null, "{\"name\":\"a\"}")).v, "data").?, "rows").?.array.items;
+    try testing.expectEqual(true, field(rows[0], "sealed").?.bool);
+    try testing.expectEqualStrings("a", strField(rows[0], "name").?);
+
+    var strict: Harness = undefined;
+    try strict.init();
+    defer strict.deinit();
+    const refused = try strict.post("/op/t.seal", "", "k1", "{\"id\":\"x\"}");
+    try testing.expectEqual(@as(u16, 501), refused.status);
+    try testing.expectEqualStrings("not_implemented", errCode(refused));
 }
 
 test "rfc3339" {

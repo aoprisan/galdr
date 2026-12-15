@@ -121,7 +121,7 @@ fn serve() c_int {
     };
     const app: bifrost_host.App = .{
         .io = io,
-        .routes = galdr.install(described, roc_runtime),
+        .routes = galdr.install(described, roc_runtime, .{ .auto_approve = options.auto_approve }),
         .store = &store,
         .docs = .{ .info = options.info, .ops_index = described.ops_index, .descriptors = described.descriptors },
     };
@@ -164,7 +164,7 @@ fn checkHost() c_int {
         const described = galdr.parseDescribe(arena, json) catch break :run 1;
         var store = bifrost_host.Store.open(":memory:") catch break :run 1;
         defer store.close();
-        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store };
+        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime, .{ .auto_approve = true }), .store = &store };
         var failed = false;
         for (described.ops) |op| {
             // Long enough that Roc heap-allocates the strings (small ones are inline).
