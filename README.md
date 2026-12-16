@@ -39,6 +39,9 @@ whole agent-contract suite. `just dev` is the edit-rebuild-restart loop, and
 `invoicing replay` checks a change against recorded calls (`docs/dev-loop.md`).
 Ops with `money` or `irreversible` effects wait for a human (`invoicing approvals`),
 and `Op.job` runs an op in the background (`invoicing jobs`).
+`Op.http` also serves an op as a plain REST route (`GET /invoices/{invoice_id}`,
+`POST /invoices` with 201 and `Location`, problem+json errors) for clients that are not
+agents, through the same pipeline (`docs/rest-bindings.md`, `just rest`).
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.

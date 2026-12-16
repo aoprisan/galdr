@@ -2,6 +2,17 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: REST routes (`Op.http`, `docs/rest-bindings.md`), an extension beyond
+  agent-contract, on bifrost 0.6.0 (`host.rest`). The binding stays out of the op
+  descriptor, which the contract keeps closed: `roc_describe` sends it in a separate
+  top-level `http` list, as it does `no_auto_approve`. The binding rules run in the
+  host at startup through bifrost's `host.rest.check` and `host.rest.duplicate`, not
+  in Roc's `Op.check`, so galdr and bifrost report the same rule names from the same
+  code; a violation is a contract problem and the host refuses to serve. Field kinds
+  for path and query conversion come from the input schema. The builders take
+  separate calls (`Op.http_status`, `Op.http_location`, `Op.http_key_optional`,
+  `Op.http_error`) instead of one record with optional fields, matching `Op.job` and
+  `Op.cost`. Domain errors stay 422 unless `Op.http_error` maps them.
 - 2026-12-16: M11, `Money` effects. Money moves through an outside service, so it uses
   the External machinery: bifrost's new `Tx.money` (aoprisan/bifrost#17, version 0.5.0)
   is `Tx.external` with the call listed as a `money` effect in plans and traces and
