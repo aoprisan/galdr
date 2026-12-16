@@ -2,6 +2,13 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: galdr v0.1.0 is published from `main` (`5f42d64`), without an SBOM. The
+  template's `scripts/sbom.roc` reads the archive from `dist/`, and `just bundle` left it
+  in its output dir. The failure sat in an `a && b` line, which `set -e` does not stop on.
+  `just bundle` now stages the archive into `dist/` and fails when the SBOM is missing.
+  v0.1.0 was not re-cut for this: bundles are not reproducible across machines, so a
+  rebuild would publish a different archive under the same tag.
+
 - 2026-12-16: bifrost is pinned to its release tag `v0.1.1` (`9051a4e`), not to a
   work-branch commit, so galdr v0.1.0 depends on released code. The tag contains the
   galdr fixes (aoprisan/bifrost#3) and the later bifrost-side work (aoprisan/bifrost#6:

@@ -67,8 +67,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       trace; document the dev loop with the new compiler's hot code loading.
       `invoicing replay <record>...` and `just dev` (watch rebuild + restart: the pinned
       nightly has no in-process hot loading); see `docs/dev-loop.md`.
-- [ ] **M7: release.** Bundle the platform (`.tar.zst` with the template's release flow),
+- [x] **M7: release.** Bundle the platform (`.tar.zst` with the template's release flow),
       publish on GitHub Releases, tag v0.1.0, add to roc-awesome.
+      `just bundle` and `.github/workflows/release.yml` (`docs/release.md`); v0.1.0 is
+      published. The roc-awesome entry is left to the maintainer (outside this repo).
 
 ## Definition of done
 

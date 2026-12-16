@@ -33,7 +33,17 @@ The last line printed is the platform URL for the app header:
 app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
 ```
 
-The archive name is a content hash. The same sources and toolchain give the same name.
+The archive name is a content hash. Rebuilding on the same machine gives the same
+name. CI and a local build do not: v0.1.0 is `3qenT1…` from CI and `3RmCMT…` locally,
+from the same commit. So the release URL is the one CI publishes, never a local one.
+
+## Releases
+
+- **v0.1.0** (2026-12-16): https://github.com/aoprisan/galdr/releases/tag/v0.1.0. It ships
+  the archive and `SHA256SUMS`, and the archive's build provenance is attested. It has
+  **no SBOM**: `just bundle` failed to write it at that commit (fixed since), and an SBOM
+  for this exact archive cannot be rebuilt outside that CI run. Later releases carry
+  `platform.spdx.json`.
 
 ## Targets
 
