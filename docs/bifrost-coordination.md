@@ -108,3 +108,15 @@ commit `06c24c7` on bifrost's branch `claude/adoring-ramanujan-u5pb6y` (package
 `bifrost-0.6.0-IQych8z4…`) until it is merged and tagged `v0.6.0`; moving the pin to
 the tag then changes only the URL, as for v0.5.0.
 
+
+## 11. 0.7.0: app backends
+
+bifrost 0.7.0 adds what an ordinary app backend needs: host-issued bearer credentials
+(`Tx.issueCredential`, `revokeCredentials`, `Route.auth`), the request context
+(`Route.context`, injected as the input members `_caller` and `_request`), CORS, the
+live channel (`ServeOptions.live`, `Tx.notify`, a WebSocket hub), REST body modes and
+per-route limits, and a `"error"` member on REST problems. galdr pins commit `94c3033`
+on the same branch (package `bifrost-0.7.0-IQych2U5…`). The hash was computed from
+GitHub's tarball of that commit, which gives the same hash as the git fetch (checked
+against the 0.6.0 pin). galdr moves `_caller` and `_request` out of the input and into
+`loaded` (`caller`, `request`), since Roc ops parse their input strictly.

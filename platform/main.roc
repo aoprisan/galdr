@@ -34,11 +34,12 @@ describe_for_host : {} -> Str
 describe_for_host = |{}|
 	JsonText.object(
 		[
-			("galdr", JsonText.str("0.4.0")),
+			("galdr", JsonText.str("0.5.0")),
 			("agent_contract", JsonText.str("0.3")),
 			("ops", JsonText.array(ops.map(Op.descriptor))),
 			("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
 			("http", JsonText.array(ops.keep_oks(Op.http_json))),
+			("context", JsonText.array(ops.keep_oks(Op.context_json))),
 			("problems", JsonText.array(Op.check(ops).map(JsonText.str))),
 		],
 	)

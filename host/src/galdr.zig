@@ -47,6 +47,11 @@ pub const OpInfo = struct {
     cost: u32 = 0,
     /// The op's plain HTTP route (`Op.http`, `docs/rest-bindings.md`), if it has one.
     http: ?host.rest.Binding = null,
+    /// Who may call it: the descriptor's `auth` (`Op.auth`). The caller's subject
+    /// reaches `decide` as `loaded.caller`.
+    auth: host.Auth = .none,
+    /// What `loaded.request` carries (`Op.context`).
+    context: host.Context = .{},
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -110,6 +115,10 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         if (classes.contains(.irreversible)) try gated.append(gpa, .irreversible);
         const cost: u32 = if (d.object.get("cost")) |c| (if (c == .integer and c.integer >= 0 and c.integer <= std.math.maxInt(u32)) @intCast(c.integer) else return error.InvalidDescribe) else 0;
         const job = if (d.object.get("job")) |j| (if (j == .bool) j.bool else return error.InvalidDescribe) else false;
+        const auth: host.Auth = if (d.object.get("auth")) |v|
+            (if (v == .string) std.meta.stringToEnum(host.Auth, v.string) orelse return error.InvalidDescribe else return error.InvalidDescribe)
+        else
+            .none;
         const doc_json = std.json.Stringify.valueAlloc(gpa, d, .{}) catch return error.OutOfMemory;
         op.* = .{
             .name = name,
@@ -122,6 +131,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             .job = job,
             .gated = gated.items,
             .cost = cost,
+            .auth = auth,
         };
         desc.* = .{ .name = name, .json = doc_json };
     }
@@ -135,6 +145,18 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     }
 
     if (root.object.get("http")) |h| problems = try bindRoutes(gpa, ops, h, problems);
+    if (root.object.get("context")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |cv| {
+            const name = try str(cv, "op");
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.context = .{
+                    .request = if (cv.object.get("request")) |b| b == .bool and b.bool else false,
+                    .presence = if (cv.object.get("presence")) |b| b == .bool and b.bool else false,
+                };
+            };
+        }
+    }
 
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
@@ -184,6 +206,15 @@ fn bindRoutes(gpa: std.mem.Allocator, ops: []OpInfo, list: std.json.Value, probl
         }
         const out_fields = try propertyNames(gpa, op.value, "output_schema");
         const status: u16 = if (status_v.integer != 0) @intCast(status_v.integer) else if (out_fields != null and out_fields.?.len == 0 and !op.pages) 204 else 200;
+        const body_field = strField(h, "body_field") orelse "";
+        const body: host.rest.Body = if (strField(h, "body")) |mode|
+            (if (std.mem.eql(u8, mode, "value")) .{ .value = body_field } else if (std.mem.eql(u8, mode, "raw")) .{ .raw = body_field } else if (std.mem.eql(u8, mode, "members")) .members else return error.InvalidDescribe)
+        else
+            .members;
+        const max_body: ?usize = if (h.object.get("max_body")) |mb|
+            (if (mb == .integer and mb.integer >= 0) (if (mb.integer == 0) null else @as(usize, @intCast(mb.integer))) else return error.InvalidDescribe)
+        else
+            null;
         const binding: host.rest.Binding = .{
             .method = method,
             .path = path,
@@ -192,6 +223,8 @@ fn bindRoutes(gpa: std.mem.Allocator, ops: []OpInfo, list: std.json.Value, probl
             .key = if (std.mem.eql(u8, try str(h, "key"), "optional")) .optional else .required,
             .errors = errs,
             .fields = try inputFields(gpa, op.value),
+            .body = body,
+            .max_body = max_body,
         };
         const codes = try gpa.alloc([]const u8, op.errors.len);
         for (op.errors, codes) |e, *c| c.* = e.code;
@@ -318,6 +351,8 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .job = op.job,
         .cost = op.cost,
         .http = op.http,
+        .auth = op.auth,
+        .context = op.context,
     };
     return route_table[0..app.ops.len];
 }
@@ -361,8 +396,13 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     // Approvals (money, irreversible) are bifrost's gate: by the time this runs live,
     // a human approved the call or the app auto-approves (`OpInfo.gated`).
 
+    // 0. The host passes the caller and the request context as the input members
+    // `_caller` and `_request`; Roc ops get them in `loaded` instead.
+    const split = try splitInput(arena, c.body);
+    const input = split.input;
+
     // 1. load: input -> queries.
-    const load_json = try g_runtime.load(g_runtime.ctx, arena, op.name, c.body);
+    const load_json = try g_runtime.load(g_runtime.ctx, arena, op.name, input);
     const load = parseReply(arena, load_json) orelse return .{ .err = internal("roc_load returned invalid JSON", false) };
     if (!load.ok) return .{ .err = try problemFrom(arena, op, load.value) };
     const queries = field(load.value, "queries") orelse return .{ .err = internal("roc_load returned no queries", false) };
@@ -380,20 +420,22 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
         const table = strField(q, "table") orelse return .{ .err = internal("query without table", false) };
         writeJsonStr(w, key) catch return error.OutOfMemory;
         w.writeByte(':') catch return error.OutOfMemory;
-        if (std.mem.eql(u8, kind, "by_id")) {
-            const id = strField(q, "id") orelse return .{ .err = internal("by_id query without id", false) };
-            if (try c.tx.get(table, id)) |body| {
+        if (std.mem.eql(u8, kind, "by_id") or std.mem.eql(u8, kind, "by_caller")) {
+            const id = if (kind.len == "by_caller".len) split.caller else strField(q, "id") orelse return .{ .err = internal("by_id query without id", false) };
+            if (if (id.len == 0) null else try c.tx.get(table, id)) |body| {
                 w.print("{{\"Ok\":{s}}}", .{body}) catch return error.OutOfMemory;
             } else {
                 w.writeAll("{\"Err\":\"NotFound\"}") catch return error.OutOfMemory;
             }
-        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all")) {
+        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all") or std.mem.eql(u8, kind, "find_caller")) {
             const all = std.mem.eql(u8, kind, "all");
+            const mine = std.mem.eql(u8, kind, "find_caller");
             const name = if (all) "" else strField(q, "field") orelse return .{ .err = internal("find query without field", false) };
-            const value = if (all) "" else strField(q, "value") orelse return .{ .err = internal("find query without value", false) };
+            const value = if (all) "" else if (mine) split.caller else strField(q, "value") orelse return .{ .err = internal("find query without value", false) };
             w.writeByte('[') catch return error.OutOfMemory;
             var n: usize = 0;
-            for (try c.tx.list(table, find_limit)) |body| {
+            const rows = if (mine and value.len == 0) &.{} else try c.tx.list(table, find_limit);
+            for (rows) |body| {
                 if (!all) {
                     const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
                     const got = strField(row, name) orelse continue;
@@ -413,10 +455,13 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
     writeJsonStr(w, try nowRfc3339(arena, c.now_ns)) catch return error.OutOfMemory;
+    w.writeAll(",\"caller\":") catch return error.OutOfMemory;
+    writeJsonStr(w, split.caller) catch return error.OutOfMemory;
+    w.print(",\"request\":{s}", .{split.request}) catch return error.OutOfMemory;
     const base = aw.written();
 
     // 3. decide.
-    var decided = switch (try decideOnce(op, c, try std.fmt.allocPrint(arena, "{s}}}", .{base}))) {
+    var decided = switch (try decideOnce(op, c, input, try std.fmt.allocPrint(arena, "{s}}}", .{base}))) {
         .decision => |d| d,
         .outcome => |o| return o,
     };
@@ -436,6 +481,16 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned two external effects for {s}; make one call", .{ op.name, call.service });
                 return .{ .err = p };
             };
+            if (call.builtin) {
+                const token = c.tx.issueCredential(call.subject) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return error.StoreFailed,
+                };
+                if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
+                ew.writer.writeAll("\"credential_issue\":") catch return error.OutOfMemory;
+                writeJsonStr(&ew.writer, token) catch return error.OutOfMemory;
+                continue;
+            }
             const service = outside.find(call.service) orelse {
                 var p = internal("unknown outside service", false);
                 p.detail = try std.fmt.allocPrint(arena, "\"{s}\" called {s}, which the host does not provide", .{ op.name, call.service });
@@ -461,13 +516,13 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             ew.writer.print(":{s}", .{response}) catch return error.OutOfMemory;
         }
         ew.writer.writeByte('}') catch return error.OutOfMemory;
-        decided = switch (try decideOnce(op, c, try std.fmt.allocPrint(arena, "{s}{s}}}", .{ base, ew.written() }))) {
+        decided = switch (try decideOnce(op, c, input, try std.fmt.allocPrint(arena, "{s}{s}}}", .{ base, ew.written() }))) {
             .decision => |d| d,
             .outcome => |o| return o,
         };
         const again = try externalEffects(arena, decided.effects);
         const same = again.len == calls.len and for (again, calls) |a, b| {
-            if (a.money != b.money or !std.mem.eql(u8, a.service, b.service) or !std.mem.eql(u8, a.request, b.request)) break false;
+            if (a.money != b.money or a.builtin != b.builtin or !std.mem.eql(u8, a.service, b.service) or !std.mem.eql(u8, a.request, b.request)) break false;
         } else true;
         if (!same) {
             var p = internal("the second decide changed the outside calls", false);
@@ -481,7 +536,17 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     // 5. writes, through the Tx (recorded only in plan mode).
     for (effects.array.items) |e| {
         const kind = strField(e, "kind").?;
-        if (std.mem.eql(u8, kind, "external") or std.mem.eql(u8, kind, "money")) continue;
+        if (std.mem.eql(u8, kind, "external") or std.mem.eql(u8, kind, "money") or std.mem.eql(u8, kind, "credential")) continue;
+        if (std.mem.eql(u8, kind, "notify")) {
+            const to = strField(e, "to").?;
+            const message = try std.json.Stringify.valueAlloc(arena, field(e, "message").?, .{});
+            try c.tx.notify(if (to.len == 0) null else to, message);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "revoke")) {
+            try c.tx.revokeCredentials(strField(e, "subject").?);
+            continue;
+        }
         const table = strField(e, "table") orelse return .{ .err = internal("write effect without table", false) };
         const id = strField(e, "id") orelse return .{ .err = internal("write effect without id", false) };
         if (std.mem.eql(u8, kind, "delete")) {
@@ -532,9 +597,9 @@ const Decided = struct { output: std.json.Value, effects: std.json.Value };
 
 /// One `roc_decide` with `loaded`: the decision once its effects' classes are checked,
 /// or the outcome to answer with (a domain error or a broken decision).
-fn decideOnce(op: *const OpInfo, c: *const host.Call, loaded: []const u8) RunError!union(enum) { decision: Decided, outcome: host.Outcome } {
+fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded: []const u8) RunError!union(enum) { decision: Decided, outcome: host.Outcome } {
     const arena = c.arena;
-    const decide_json = try g_runtime.decide(g_runtime.ctx, arena, op.name, c.body, loaded);
+    const decide_json = try g_runtime.decide(g_runtime.ctx, arena, op.name, input, loaded);
     const decision = parseReply(arena, decide_json) orelse return .{ .outcome = .{ .err = internal("roc_decide returned invalid JSON", false) } };
     if (!decision.ok) return .{ .outcome = .{ .err = try problemFrom(arena, op, decision.value) } };
     const output = field(decision.value, "output") orelse return .{ .outcome = .{ .err = internal("decision without output", false) } };
@@ -550,6 +615,10 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, loaded: []const u8) RunErr
         }
         if (class == .external and (strField(e, "service") == null or field(e, "request") == null))
             return .{ .outcome = .{ .err = internal("external effect without service or request", false) } };
+        if (std.mem.eql(u8, kind, "notify") and (strField(e, "to") == null or field(e, "message") == null))
+            return .{ .outcome = .{ .err = internal("notify effect without to or message", false) } };
+        if ((std.mem.eql(u8, kind, "revoke") or std.mem.eql(u8, kind, "credential")) and strField(e, "subject") == null)
+            return .{ .outcome = .{ .err = internal("credential effect without subject", false) } };
         if (class == .money) {
             const amount = field(e, "amount_cents");
             if (amount == null or amount.? != .integer or amount.?.integer <= 0 or strField(e, "currency") == null or strField(e, "to") == null)
@@ -559,7 +628,9 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, loaded: []const u8) RunErr
     return .{ .decision = .{ .output = output, .effects = effects } };
 }
 
-const ExternalCall = struct { service: []const u8, request: []const u8, money: bool };
+/// `builtin`: a credential for `subject` from the host (`Effect.issue_credential`),
+/// answered in `loaded.external.credential_issue` with the token.
+const ExternalCall = struct { service: []const u8, request: []const u8, money: bool, builtin: bool = false, subject: []const u8 = "" };
 
 /// The outside calls of a decision, in order, with each request as JSON text: each
 /// `external` effect, and each `money` effect as a call to `outside.money_service` with
@@ -574,6 +645,9 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
                 .request = try std.json.Stringify.valueAlloc(arena, field(e, "request").?, .{}),
                 .money = false,
             });
+        } else if (std.mem.eql(u8, kind, "credential")) {
+            const subject = strField(e, "subject").?;
+            try out.append(arena, .{ .service = "credential.issue", .request = subject, .money = false, .builtin = true, .subject = subject });
         } else if (std.mem.eql(u8, kind, "money")) {
             try out.append(arena, .{
                 .service = outside.money_service,
@@ -600,9 +674,58 @@ fn missingRecord(arena: std.mem.Allocator, op: *const OpInfo, verb: []const u8, 
 
 fn classOf(kind: []const u8) ?Class {
     if (std.mem.eql(u8, kind, "insert") or std.mem.eql(u8, kind, "update") or std.mem.eql(u8, kind, "delete")) return .write;
+    if (std.mem.eql(u8, kind, "notify") or std.mem.eql(u8, kind, "revoke") or std.mem.eql(u8, kind, "credential")) return .write;
     if (std.mem.eql(u8, kind, "external")) return .external;
     if (std.mem.eql(u8, kind, "money")) return .money;
     return null;
+}
+
+const Split = struct { input: []const u8, caller: []const u8, request: []const u8 };
+
+/// The input without the host's `_caller` and `_request` members, the caller's
+/// subject ("" for none) and the request context as `loaded.request` reads it:
+/// `{peer, client_ip, proxied, online, active_day, headers: [{name, value}]}`.
+fn splitInput(arena: std.mem.Allocator, body: []const u8) error{OutOfMemory}!Split {
+    const empty_request = "{\"peer\":\"\",\"client_ip\":\"\",\"proxied\":false,\"online\":0,\"active_day\":0,\"headers\":[]}";
+    const none: Split = .{ .input = body, .caller = "", .request = empty_request };
+    if (std.mem.indexOf(u8, body, "\"_caller\"") == null and std.mem.indexOf(u8, body, "\"_request\"") == null) return none;
+    var v = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch return none;
+    if (v != .object) return none;
+    var out: Split = none;
+    if (v.object.fetchOrderedRemove("_caller")) |kv| {
+        if (kv.value == .string) out.caller = kv.value.string;
+    }
+    if (v.object.fetchOrderedRemove("_request")) |kv| if (kv.value == .object) {
+        const r = kv.value.object;
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        const text = struct {
+            fn of(o: std.json.ObjectMap, key: []const u8) []const u8 {
+                return if (o.get(key)) |x| (if (x == .string) x.string else "") else "";
+            }
+            fn int(o: std.json.ObjectMap, key: []const u8) i64 {
+                return if (o.get(key)) |x| (if (x == .integer) x.integer else 0) else 0;
+            }
+        };
+        const proxied = if (r.get("proxied")) |x| x == .bool and x.bool else false;
+        w.print("{{\"peer\":{f},\"client_ip\":{f},\"proxied\":{},\"online\":{d},\"active_day\":{d},\"headers\":[", .{
+            std.json.fmt(text.of(r, "peer"), .{}), std.json.fmt(text.of(r, "client_ip"), .{}), proxied, text.int(r, "online"), text.int(r, "active_day"),
+        }) catch return error.OutOfMemory;
+        if (r.get("headers")) |hs| if (hs == .object) {
+            var it = hs.object.iterator();
+            var first = true;
+            while (it.next()) |h| {
+                if (h.value_ptr.* != .string) continue;
+                if (!first) w.writeByte(',') catch return error.OutOfMemory;
+                first = false;
+                w.print("{{\"name\":{f},\"value\":{f}}}", .{ std.json.fmt(h.key_ptr.*, .{}), std.json.fmt(h.value_ptr.string, .{}) }) catch return error.OutOfMemory;
+            }
+        };
+        w.writeAll("]}") catch return error.OutOfMemory;
+        out.request = aw.written();
+    };
+    out.input = try std.json.Stringify.valueAlloc(arena, v, .{});
+    return out;
 }
 
 fn fmtClasses(set: std.EnumSet(Class)) std.fmt.Alt(std.EnumSet(Class), writeClasses) {
@@ -1253,4 +1376,116 @@ test "REST routes: a bad binding is a contract problem" {
     try testing.expect(std.mem.indexOf(u8, all.items, "(rule http-route-duplicate)") != null);
     try testing.expect(std.mem.indexOf(u8, all.items, "t.put: binds GET /q/{id}: ") != null);
     try testing.expect(std.mem.indexOf(u8, all.items, "(rule http-get-read-only)") != null);
+}
+
+// ---- Accounts, request context, live notices, body modes (bifrost 0.7.0) ----
+
+const acct_describe =
+    \\{"galdr":"0.5.0","ops":[
+    \\{"name":"acct.join","doc":"Join.","input_schema":{"type":"object","properties":{"name":{"type":"string"}}},"output_schema":{"type":"object","properties":{"token":{"type":"string"}}},
+    \\ "effects":["write"],"idempotency":"key_required","errors":[]},
+    \\{"name":"acct.ping","doc":"Ping.","input_schema":{"type":"object","properties":{}},"output_schema":{"type":"object","properties":{"caller":{"type":"string"},"ip":{"type":"string"},"country":{"type":"string"}}},
+    \\ "effects":["write"],"idempotency":"key_required","errors":[],"auth":"required"},
+    \\{"name":"acct.leave","doc":"Leave.","input_schema":{"type":"object","properties":{}},"output_schema":{"type":"object","properties":{}},
+    \\ "effects":["write"],"idempotency":"key_required","errors":[],"auth":"required"},
+    \\{"name":"acct.photo","doc":"Photo.","input_schema":{"type":"object","properties":{"photo":{"type":"string"}}},"output_schema":{"type":"object","properties":{"photo":{"type":"string"}}},
+    \\ "effects":["write"],"idempotency":"key_required","errors":[]}
+    \\],"http":[
+    \\{"op":"acct.join","method":"POST","path":"/join","status":0,"location":"","key":"optional","errors":[]},
+    \\{"op":"acct.ping","method":"POST","path":"/ping","status":0,"location":"","key":"optional","errors":[]},
+    \\{"op":"acct.photo","method":"POST","path":"/photo","status":0,"location":"","key":"optional","errors":[],"body":"raw","body_field":"photo","max_body":4}
+    \\],"context":[{"op":"acct.ping","request":true,"presence":false}],"problems":[]}
+;
+
+const acct = struct {
+    fn load(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8) error{OutOfMemory}![]const u8 {
+        return "{\"ok\":true,\"queries\":[]}";
+    }
+    fn decide(_: ?*anyopaque, arena: std.mem.Allocator, op: []const u8, input: []const u8, loaded: []const u8) error{OutOfMemory}![]const u8 {
+        const l = std.json.parseFromSliceLeaky(std.json.Value, arena, loaded, .{}) catch unreachable;
+        const v = std.json.parseFromSliceLeaky(std.json.Value, arena, input, .{}) catch unreachable;
+        // The host's members never reach the op's input.
+        std.debug.assert(field(v, "_caller") == null and field(v, "_request") == null);
+        if (std.mem.eql(u8, op, "acct.join")) {
+            const name = strField(v, "name").?;
+            const token = if (field(l, "external")) |e| strField(e, "credential_issue").? else "";
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"token\":{f}}},\"effects\":[{{\"kind\":\"credential\",\"subject\":{f}}}]}}", .{ std.json.fmt(token, .{}), std.json.fmt(name, .{}) });
+        }
+        if (std.mem.eql(u8, op, "acct.ping")) {
+            const caller = strField(l, "caller").?;
+            const r = field(l, "request").?;
+            const headers = field(r, "headers").?.array.items;
+            const country = if (headers.len > 0) strField(headers[0], "value").? else "";
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"caller\":{f},\"ip\":{f},\"country\":{f}}},\"effects\":[{{\"kind\":\"notify\",\"to\":{f},\"message\":{{\"type\":\"pong\"}}}}]}}", .{
+                std.json.fmt(caller, .{}), std.json.fmt(strField(r, "client_ip").?, .{}), std.json.fmt(country, .{}), std.json.fmt(caller, .{}),
+            });
+        }
+        if (std.mem.eql(u8, op, "acct.leave"))
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{}},\"effects\":[{{\"kind\":\"revoke\",\"subject\":{f}}}]}}", .{std.json.fmt(strField(l, "caller").?, .{})});
+        return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"photo\":{f}}},\"effects\":[]}}", .{std.json.fmt(strField(v, "photo").?, .{})});
+    }
+};
+
+const TestHeaders = struct {
+    pairs: []const [2][]const u8,
+    fn get(ctx: *const anyopaque, name: []const u8) ?[]const u8 {
+        const self: *const TestHeaders = @ptrCast(@alignCast(ctx));
+        for (self.pairs) |p| if (std.ascii.eqlIgnoreCase(p[0], name)) return p[1];
+        return null;
+    }
+    fn of(self: *const TestHeaders) host.Headers {
+        return .{ .ctx = self, .get = get };
+    }
+};
+
+test "accounts: credentials, loaded.caller and loaded.request, notices, revoke, raw bodies" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const described = try parseDescribe(a, acct_describe);
+    try testing.expectEqual(@as(usize, 0), described.problems.len);
+    try testing.expectEqual(host.Auth.required, described.ops[1].auth);
+    try testing.expect(described.ops[1].context.request);
+    try testing.expectEqual(@as(?usize, 4), described.ops[3].http.?.max_body);
+    const spec = try @import("discovery.zig").openapi(a, described.ops, .{ .name = "t", .version = "0" });
+    try testing.expect(std.mem.indexOf(u8, spec, "\"securitySchemes\":{\"bearer\"") != null);
+    try testing.expect(std.mem.indexOf(u8, spec, "\"security\":[{\"bearer\":[]}]") != null);
+
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    g_fixed_now = "2026-12-15T12:00:00Z";
+    defer g_fixed_now = null;
+    const app: host.App = .{
+        .io = testing.io,
+        .routes = install(described, .{ .load = acct.load, .decide = acct.decide }),
+        .store = &store,
+        .context_headers = &.{"cf-ipcountry"},
+        .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
+    };
+
+    const joined = app.handle(a, .{ .method = .POST, .path = "/join", .body = "{\"name\":\"ana\"}" });
+    try testing.expectEqual(@as(u16, 200), joined.status);
+    const token = strField(try std.json.parseFromSliceLeaky(std.json.Value, a, joined.body, .{}), "token").?;
+    try testing.expectEqual(@as(usize, 64), token.len);
+
+    // Without a credential: 401; with one, the op sees its subject and where it came from.
+    try testing.expectEqual(@as(u16, 401), app.handle(a, .{ .method = .POST, .path = "/ping", .body = "{}" }).status);
+    const bearer = try std.fmt.allocPrint(a, "Bearer {s}", .{token});
+    const hs: TestHeaders = .{ .pairs = &.{ .{ "authorization", bearer }, .{ "cf-ipcountry", "RO" } } };
+    const pinged = app.handle(a, .{ .method = .POST, .path = "/ping", .body = "{}", .caller = "203.0.113.5", .headers = hs.of() });
+    try testing.expectEqual(@as(u16, 200), pinged.status);
+    try testing.expectEqualStrings("{\"caller\":\"ana\",\"ip\":\"203.0.113.5\",\"country\":\"RO\"}", pinged.body);
+    // A client may not send the host's members.
+    try testing.expectEqual(@as(u16, 400), app.handle(a, .{ .method = .POST, .path = "/ping", .body = "{\"_caller\":\"bo\"}", .headers = hs.of() }).status);
+
+    // The notice is a recorded effect of the call; revoking ends the credential.
+    const left = app.handle(a, .{ .method = .POST, .path = "/op/acct.leave", .body = "{}", .idempotency_key = "l1", .headers = hs.of() });
+    try testing.expectEqual(@as(u16, 200), left.status);
+    try testing.expectEqual(@as(u16, 401), app.handle(a, .{ .method = .POST, .path = "/ping", .body = "{}", .headers = hs.of() }).status);
+
+    // A raw body arrives base64; past the route's limit, 413.
+    const photo = app.handle(a, .{ .method = .POST, .path = "/photo", .body = "\x89PN" });
+    try testing.expectEqual(@as(u16, 200), photo.status);
+    try testing.expectEqualStrings("{\"photo\":\"iVBO\"}", photo.body);
+    try testing.expectEqual(@as(u16, 413), app.handle(a, .{ .method = .POST, .path = "/photo", .body = "12345" }).status);
 }

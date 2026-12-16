@@ -12,6 +12,7 @@ platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
 examples/refunds   a small app for Money effects (invoice.refund)
+examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -43,6 +44,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just record-fixtures` | Re-records the replay fixtures from a fresh server. |
 | `just approvals-check PORT` | Runs the human-approval gate end to end (part of `just test`). |
 | `just rest` | Runs `tests/rest.hurl` (the invoicing app's REST routes) on a fresh server (part of `just test`). |
+| `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
@@ -94,10 +96,17 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       to end by `just refunds-check`.
 - [x] **M12: REST routes.** `Op.http` (with `Op.http_status`, `Op.http_location`,
       `Op.http_key_optional`, `Op.http_error`) binds an op to a plain HTTP route served
-      by bifrost 0.6.0's `host.rest` (pinned by commit); the host checks bindings at
+      by bifrost's `host.rest` (0.6.0, pinned by commit); the host checks bindings at
       startup (rules `http-*`) and adds them to OpenAPI. Six invoicing routes;
       `tests/rest.hurl` runs in `just test` (`just rest`). See `docs/rest-bindings.md`.
-- [ ] **M13: next.** Candidates: move the bifrost pin to a `v0.6.0` tag once bifrost tags it; more than
+- [x] **M13: app backends.** bifrost 0.7.0 (pinned by commit): `Op.auth`,
+      `Op.request_context` / `Op.presence` (`loaded.caller`, `loaded.request`),
+      `Query.mine` / `Query.find_mine`, `Effect.issue_credential` /
+      `revoke_credentials` / `notify` / `notify_all`, `Op.http_body`,
+      `Op.http_max_body`, CORS and the live channel from `GALDR_*` variables.
+      `examples/accounts`; `just accounts-check` (in `just test`) runs it on both
+      transports. See `docs/rest-bindings.md` section 8.
+- [ ] **M14: next.** Candidates: move the bifrost pin to a tag once bifrost tags it; free-form JSON fields; more than
       one call per outside service; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 

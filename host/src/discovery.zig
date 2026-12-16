@@ -118,6 +118,7 @@ pub fn openapi(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Inf
         try responses.put(gpa, "200", try jsonResponse(gpa, "the envelope with the op's output as data", try envelopeSchema(gpa, get(op, "output_schema"), true)));
         try responses.put(gpa, "default", try jsonResponse(gpa, "a problem (agent-contract section 4)", try parse(gpa, problem_envelope)));
         try post.put(gpa, "responses", .{ .object = responses });
+        if (try securityOf(gpa, op)) |sec| try post.put(gpa, "security", sec);
 
         var item: std.json.ObjectMap = .empty;
         try item.put(gpa, "post", .{ .object = post });
@@ -164,7 +165,17 @@ pub fn openapi(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Inf
         const extra = try parse(gpa, try std.fmt.allocPrint(gpa, "{{{s}}}", .{rest_paths}));
         var it = extra.object.iterator();
         while (it.next()) |e| try paths.put(gpa, e.key_ptr.*, e.value_ptr.*);
+        // Ops with `Op.auth`: their route takes the bearer credential too.
+        for (ops) |op| if (op.http) |b| if (try securityOf(gpa, op)) |sec| {
+            const item = paths.getPtr(b.path) orelse continue;
+            if (item.* != .object) continue;
+            const method = try std.ascii.allocLowerString(gpa, @tagName(b.method));
+            const operation = item.object.getPtr(method) orelse continue;
+            if (operation.* == .object) try operation.object.put(gpa, "security", sec);
+        };
     }
+    var any_auth = false;
+    for (ops) |op| any_auth = any_auth or op.auth != .none;
 
     var i: std.json.ObjectMap = .empty;
     try i.put(gpa, "title", .{ .string = info.name });
@@ -174,7 +185,19 @@ pub fn openapi(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Inf
     try root.put(gpa, "openapi", .{ .string = "3.1.0" });
     try root.put(gpa, "info", .{ .object = i });
     try root.put(gpa, "paths", .{ .object = paths });
+    if (any_auth) try root.put(gpa, "components", try parse(gpa,
+        \\{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer","description":"a credential an op issued (Effect.issue_credential)"}}}
+    ));
     return std.json.Stringify.valueAlloc(gpa, Value{ .object = root }, .{});
+}
+
+/// OpenAPI `security` for an op with `Op.auth`: the bearer scheme, required or not.
+fn securityOf(gpa: std.mem.Allocator, op: galdr.OpInfo) Error!?Value {
+    return switch (op.auth) {
+        .none => null,
+        .required => try parse(gpa, "[{\"bearer\":[]}]"),
+        .optional => try parse(gpa, "[{},{\"bearer\":[]}]"),
+    };
 }
 
 /// llms.txt: what the app is, one line per operation with a link to its descriptor,

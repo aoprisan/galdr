@@ -1,6 +1,7 @@
 # REST bindings: plain HTTP routes into ops
 
-Status: implemented (bifrost 0.6.0 pinned by commit; see `docs/bifrost-coordination.md`).
+Status: implemented (bifrost 0.7.0 pinned by commit; see `docs/bifrost-coordination.md`).
+Accounts, request context, CORS, body modes and the live channel are section 8.
 The host side (route matching, input assembly, REST responses, the rules, OpenAPI path
 items) is `bifrost_host`'s `host.rest`, designed in bifrost's `docs/rest-bindings.md`.
 This document covers what galdr adds on top.
@@ -126,5 +127,32 @@ galdr: contract problem: invoice.delete: binds GET /invoices/{invoice_id}: GET i
 
 ## 7. Later
 
-As in bifrost: raw handlers (webhooks, HTML, uploads), auth hooks, CORS, `ETag`, and
-several routes per op. Each would need a design that keeps `hosted {}` empty.
+As in bifrost: raw handlers (webhooks, HTML), `ETag`, and several routes per op. Each
+would need a design that keeps `hosted {}` empty. Not yet in galdr (bifrost has them):
+free-form JSON fields (`bf.Json`; a Roc input field must have a type the codec knows),
+`lastSeen`, random codes (`Id.derive` from the idempotency key stands in), operator
+ops run from the command line, and `active_day`/`online` beyond what `loaded.request`
+carries.
+
+## 8. Backends for apps (bifrost 0.7.0)
+
+Everything an app backend needs beyond the agent contract, with no hosted effect: the
+host does the I/O, Roc decides. `examples/accounts` uses all of it and
+`just accounts-check` runs it end to end on both transports (`tests/accounts_live.py`).
+
+| Need | Roc | Host |
+| --- | --- | --- |
+| Accounts | `Effect.issue_credential(subject)`: two-phase, the token arrives in `loaded.external.credential_issue`; `Effect.revoke_credentials(subject)` | 64-hex bearer tokens, stored hashed, `<credential>` in traces |
+| Signed-in callers | `Op.auth(op, Required)` (401 without a token) or `Optional`; `decide` reads `loaded.caller` ("" for none) | descriptor `"auth"`, OpenAPI `security` |
+| The caller's rows | `Query.mine(table)`, `Query.find_mine(key, table, field)` (`load` cannot see the caller) | the caller's subject as id or value |
+| Where a call came from | `Op.request_context(op)`: `loaded.request` = `{peer, client_ip, proxied, headers: [{name, value}]}`; `Op.presence(op)` adds `online` and `active_day` | `GALDR_CONTEXT_HEADERS`, `GALDR_TRUSTED_PROXIES` |
+| Push | `Effect.notify(subject, record)`, `Effect.notify_all(record)`: sent after commit | `GALDR_LIVE_PATH` (WebSocket; `?token=`), `GALDR_LIVE_AUTH`, `GALDR_LIVE_PRESENCE` |
+| Browsers | | `GALDR_CORS_ORIGINS` |
+| Whole-value and raw bodies | `Op.http_body(op, Value("doc"))`, `Op.http_body(op, Raw("photo"))` (base64 in a `Str` field), `Op.http_max_body(op, bytes)` | `GALDR_MAX_BODY` (default 1 MiB) |
+| Errors with a message | a domain error's payload is its `detail`; REST problems carry `"error"` too | |
+| Transport | | `GALDR_TRANSPORT=std_io` |
+
+`Effect.notify`, `issue_credential` and `revoke_credentials` are `Write` effects. A
+credential effect is answered like an outside call: `decide` returns it, the host
+issues the token (plan mode: `"planned"`; replay: the recorded placeholder) and runs
+`decide` again with it; the second decision must return the same effect.

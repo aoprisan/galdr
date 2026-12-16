@@ -11,6 +11,9 @@ Effect := [
 	Delete({ table : Str, id : Str }),
 	External({ service : Str, request : Str }),
 	Money({ amount_cents : U64, currency : Str, to : Str }),
+	Notify({ to : Str, message : Str }),
+	Credential({ subject : Str }),
+	Revoke({ subject : Str }),
 ].{
 	## Insert a row. `row` is any record; it is stored as its JSON encoding.
 	insert = |table, id, row| Insert({ table, id, fields: Json.to_str(row) })
@@ -29,6 +32,27 @@ Effect := [
 	money : U64, Str, Str -> Effect
 	money = |amount_cents, currency, to| Money({ amount_cents, currency, to })
 
+	## Send `message` (any record) on the live channel (`GALDR_LIVE_PATH`) to the
+	## connections of subject `to`, once the call commits. Nothing is sent in plan
+	## mode or on replay. A `Write` effect.
+	notify = |to, message| Notify({ to, message: Json.to_str(message) })
+
+	## Send `message` to every live connection, once the call commits.
+	notify_all = |message| Notify({ to: "", message: Json.to_str(message) })
+
+	## Issue a bearer credential for `subject` (an app's user id). Two-phase like
+	## `external`: `decide` runs again with the token in
+	## `loaded.external.credential_issue` (a `Str`; "planned" in plan mode), and
+	## returns the same effect. The host keeps only its hash; traces show
+	## `<credential>`. Callers send it as `Authorization: Bearer <token>`, and ops
+	## declared with `Op.auth` read the subject as `loaded.caller`. A `Write` effect.
+	issue_credential : Str -> Effect
+	issue_credential = |subject| Credential({ subject: subject })
+
+	## Revoke every credential issued for `subject`. A `Write` effect.
+	revoke_credentials : Str -> Effect
+	revoke_credentials = |subject| Revoke({ subject: subject })
+
 	## The effect class an op must declare to return this effect.
 	class : Effect -> [Write, External, Money]
 	class = |effect|
@@ -38,6 +62,9 @@ Effect := [
 			Delete(_) => Write
 			External(_) => External
 			Money(_) => Money
+			Notify(_) => Write
+			Credential(_) => Write
+			Revoke(_) => Write
 		}
 
 	## The effect as the host reads it.
@@ -54,6 +81,12 @@ Effect := [
 				JsonText.object([("kind", JsonText.str("external")), ("service", JsonText.str(service)), ("request", request)])
 			Money({ amount_cents, currency, to }) =>
 				JsonText.object([("kind", JsonText.str("money")), ("amount_cents", amount_cents.to_str()), ("currency", JsonText.str(currency)), ("to", JsonText.str(to))])
+			Notify({ to, message }) =>
+				JsonText.object([("kind", JsonText.str("notify")), ("to", JsonText.str(to)), ("message", message)])
+			Credential({ subject }) =>
+				JsonText.object([("kind", JsonText.str("credential")), ("subject", JsonText.str(subject))])
+			Revoke({ subject }) =>
+				JsonText.object([("kind", JsonText.str("revoke")), ("subject", JsonText.str(subject))])
 		}
 }
 
@@ -62,3 +95,7 @@ expect Effect.to_json(Effect.delete("invoice", "inv_1")) == "{\"kind\":\"delete\
 expect Effect.to_json(Effect.update("invoice", "inv_1", { status: "issued" })) == "{\"kind\":\"update\",\"table\":\"invoice\",\"id\":\"inv_1\",\"fields\":{\"status\":\"issued\"}}"
 expect Effect.class(Effect.money(100, "EUR", "acct_1")) == Money
 expect Effect.class(Effect.insert("t", "i", { a: 1.U64 })) == Write
+expect Effect.to_json(Effect.notify("gd-a", { type: "inbox" })) == "{\"kind\":\"notify\",\"to\":\"gd-a\",\"message\":{\"type\":\"inbox\"}}"
+expect Effect.to_json(Effect.notify_all({ type: "market" })) == "{\"kind\":\"notify\",\"to\":\"\",\"message\":{\"type\":\"market\"}}"
+expect Effect.to_json(Effect.issue_credential("gd-a")) == "{\"kind\":\"credential\",\"subject\":\"gd-a\"}"
+expect Effect.class(Effect.revoke_credentials("gd-a")) == Write

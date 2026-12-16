@@ -226,11 +226,30 @@ fn serve() c_int {
     };
     defer store.close();
 
+    const max_body: usize = if (getenv("GALDR_MAX_BODY")) |text| std.fmt.parseInt(usize, text, 10) catch {
+        std.log.err("galdr: GALDR_MAX_BODY must be a number of bytes, got \"{s}\"", .{text});
+        return 2;
+    } else (bifrost_host.ServeOptions{}).max_body;
     const options: bifrost_host.ServeOptions = .{
         .port = port,
         .db_path = db_path,
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
         .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0" },
+        .transport = if (getenv("GALDR_TRANSPORT")) |t| (if (std.mem.eql(u8, t, "std_io")) .std_io else .httpz) else .httpz,
+        // GALDR_CORS_ORIGINS: comma-separated origins (or *) a browser may call from.
+        .cors = if (getenv("GALDR_CORS_ORIGINS")) |text| .{ .origins = splitList(arena, text) catch return 1 } else null,
+        // GALDR_LIVE_PATH: serve the live channel (WebSocket, `Effect.notify`) there;
+        // GALDR_LIVE_AUTH requires a credential, GALDR_LIVE_PRESENCE sends hello/online.
+        .live = if (getenv("GALDR_LIVE_PATH")) |path| .{
+            .path = path,
+            .auth = getenv("GALDR_LIVE_AUTH") != null,
+            .presence = getenv("GALDR_LIVE_PRESENCE") != null,
+        } else null,
+        .max_body = max_body,
+        // GALDR_CONTEXT_HEADERS: request headers ops with `Op.context` see.
+        .context_headers = if (getenv("GALDR_CONTEXT_HEADERS")) |text| splitList(arena, text) catch return 1 else &.{},
+        // GALDR_TRUSTED_PROXIES: addresses whose X-Forwarded-For is believed.
+        .trusted_proxies = if (getenv("GALDR_TRUSTED_PROXIES")) |text| splitList(arena, text) catch return 1 else (bifrost_host.ServeOptions{}).trusted_proxies,
     };
     // GALDR_COST_BUDGET: cost units each caller (peer IP) may spend per hour; unset is
     // unlimited (the envelope still reports each call's `cost.units`).
@@ -254,11 +273,22 @@ fn serve() c_int {
             return 1;
         },
     };
-    bifrost_host.Transport.serve(io, gpa, &app, options) catch |err| {
+    bifrost_host.serve(io, gpa, &app, options) catch |err| {
         std.log.err("galdr: server stopped: {s}", .{@errorName(err)});
         return 1;
     };
     return 0;
+}
+
+/// `a, b ,c` -> `{"a", "b", "c"}`.
+fn splitList(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, text, ',');
+    while (it.next()) |part| {
+        const t = std.mem.trim(u8, part, " ");
+        if (t.len > 0) try out.append(arena, t);
+    }
+    return out.items;
 }
 
 /// `replay <file>...`: each file is a replay record. Prints `same <file>` or
