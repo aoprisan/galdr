@@ -97,3 +97,14 @@ which also carries the untagged v0.4.1 work); galdr pins that commit.
 The tag `v0.5.0` (`cb4d6ef`) came after one more merge (aoprisan/bifrost#18, a std.Io
 transport galdr does not use); galdr pins the tag's commit.
 
+## 10. 0.6.0: REST routes
+
+bifrost 0.6.0 adds `host.rest` (`src/host/rest.zig`): `Route.http`, route matching and
+input assembly in `App.handle`, REST responses (`Response.headers`), the `http-*`
+rules as the allocation-free `rest.check` / `rest.duplicate`, and
+`rest.openapiPaths`. galdr fills `Route.http` from `roc_describe`, runs the rules at
+startup and splices the OpenAPI path items into its own document. galdr pins the
+commit `06c24c7` on bifrost's branch `claude/adoring-ramanujan-u5pb6y` (package
+`bifrost-0.6.0-IQych8z4…`) until it is merged and tagged `v0.6.0`; moving the pin to
+the tag then changes only the URL, as for v0.5.0.
+

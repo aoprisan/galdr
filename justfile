@@ -28,6 +28,7 @@ test: check
     ./invoicing replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
     just serve-and-hurl 18080 .contract/tests/*.hurl
+    just serve-and-hurl 18081 tests/rest.hurl
     just approvals-check 18079
     roc build examples/refunds/main.roc --output=refunds
     just refunds-check 18078
@@ -98,6 +99,11 @@ refunds-check port:
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 # The reference app's cost budget is 30 units per caller per hour, and 03-cost spends all of
 # it, so the suite needs a fresh server: refuse a port that already answers.
+# The example's REST routes (`Op.http`, docs/rest-bindings.md) on a fresh server.
+rest port="18081":
+    roc build examples/invoicing/main.roc --output=invoicing
+    just serve-and-hurl {{port}} tests/rest.hurl
+
 serve-and-hurl port +files:
     ! curl -s -o /dev/null --noproxy '*' --max-time 1 http://127.0.0.1:{{port}}/ || { echo "port {{port}} already answers; the suite needs a fresh server (03-cost spends the whole budget)" >&2; exit 1; }
     db=$(mktemp -d)/app.sqlite; \

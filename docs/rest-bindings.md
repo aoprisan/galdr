@@ -1,111 +1,130 @@
-# Design: plain HTTP routes (REST bindings)
+# REST bindings: plain HTTP routes into ops
 
-Status: proposed, not implemented. The host side (routing, input assembly, REST
-responses, idempotency modes, OpenAPI) lives in `bifrost_host` and is designed in
-bifrost's `docs/rest-bindings.md`. This document covers what galdr adds on top.
+Status: implemented (bifrost 0.6.0 pinned by commit; see `docs/bifrost-coordination.md`).
+The host side (route matching, input assembly, REST responses, the rules, OpenAPI path
+items) is `bifrost_host`'s `host.rest`, designed in bifrost's `docs/rest-bindings.md`.
+This document covers what galdr adds on top.
 
-## 1. Goal
+## 1. What it is
 
-Let a galdr app also serve an ordinary HTTP API (`GET /invoices/{id}`,
-`POST /invoices`) for clients that are not agents, with no change to how an op loads
-and decides. A REST route is another way to call an op: same `checks`, `load`,
-`decide`, effects, approvals, jobs, budgets and traces.
+A galdr app can also serve an ordinary HTTP API (`GET /invoices/{invoice_id}`,
+`POST /invoices`, `DELETE /invoices/{invoice_id}`) for clients that are not agents:
+browsers, mobile apps, curl, other services. A route is another way to call an op:
+the same `checks`, `load`, `decide`, effects, approvals, jobs, budgets, outside calls
+and traces. `/op/*`, `/mcp` and discovery answer exactly as before.
 
-Ground rules that still hold:
+The ground rules still hold:
 
 - **No hosted effects.** `hosted {}` stays empty; Roc code never sees a request.
 - **Only `Str` crosses the boundary.** The host assembles the op's input JSON from the
   path, query and body before `roc_load`; `load` and `decide` receive the same JSON as
   through `POST /op/{name}`.
-- **The host owns the contract.** Matching, conversion and response shaping are in Zig.
-- **Determinism.** Replay is unchanged: a trace stores the assembled input.
+- **The host owns the contract.** Matching, conversion, checking and response shaping
+  are in Zig.
+- **Determinism.** A trace stores the assembled input (and `http: {method, path}`), so
+  `invoicing replay` is unchanged.
 
-## 2. Declaring a binding (Roc)
+## 2. Declaring a route (Roc)
 
-A builder in `platform/Op.roc`, in the style of `Op.job` and `Op.cost`:
+Builders in `platform/Op.roc`, in the style of `Op.job` and `Op.cost`:
 
 ```roc
 ops = [
-	Op.define({ name: "invoice.get", ... })
-	|> Op.http(Get, "/invoices/{invoice_id}"),
-
-	Op.define({ name: "invoice.create", ... })
-	|> Op.http_with(Post, "/invoices", { status: 201, location: "/invoices/{invoice_id}" }),
-
-	Op.define({ name: "invoice.delete", ... })
-	|> Op.http(Delete, "/invoices/{invoice_id}"),
+	Op.http_error(
+		Op.http(Op.define({ name: "invoice.get", ... }), Get, "/invoices/{invoice_id}"),
+		InvoiceNotFound,
+		404,
+	),
+	Op.http_location(
+		Op.http_status(Op.http(Op.define({ name: "invoice.create", ... }), Post, "/invoices"), 201),
+		"/invoices/{invoice_id}",
+	),
+	Op.http(Op.define({ name: "invoice.list", ... }), Get, "/invoices"),
 ]
 ```
 
-```roc
-Method : [Get, Post, Put, Patch, Delete]
-http : Op, Method, Str -> Op
-http_with : Op, Method, Str, { status ?: U16, location ?: Str, idempotency ?: [Required, Optional] } -> Op
-```
+| Builder | Meaning |
+| --- | --- |
+| `Op.http(op, method, path)` | Bind the op. `method` is `Get`, `Post`, `Put`, `Patch` or `Delete` (HEAD is served for GET routes; OPTIONS answers 204 with `Allow`). `path` has literal segments and `{field}` parameters, each a whole segment, each naming a top-level input field of a scalar type. |
+| `Op.http_status(op, status)` | Success status: 200, 201, 202 or 204. Default 200, or 204 when the output record is empty (`{}`); 204 sends no body. |
+| `Op.http_location(op, template)` | `Location` header on success, filled from top-level output fields, e.g. `"/invoices/{invoice_id}"`. |
+| `Op.http_key_optional(op)` | Calls without `Idempotency-Key` are accepted; the trace id stands in, so a keyless retry is a new call. Refused on ops with `Money` or `Irreversible` effects. |
+| `Op.http_error(op, Tag, status)` | The status a domain error gets on the route instead of 422, e.g. `Op.http_error(op, AlreadyIssued, 409)`. Repeat it for each mapped error. |
 
-The builder adds an `http` member to the op's descriptor JSON (through `with_field`):
+An op has at most one route. The input comes from the path parameters, then the query
+string, then the JSON body (GET and DELETE take no body). Values from the path and query
+convert by the field's type in the input schema (`U64` → integer, `Bool` → boolean,
+`Str` → string; optional fields `x ?: T` work the same).
+
+The binding is not part of the op descriptor: agent-contract keeps descriptors closed.
+`roc_describe` sends it to the host in a separate top-level list:
 
 ```json
-"http": { "method": "GET", "path": "/invoices/{invoice_id}", "status": 200,
-          "location": null, "idempotency": "required" }
+"http": [{"op": "invoice.get", "method": "GET", "path": "/invoices/{invoice_id}",
+          "status": 0, "location": "", "key": "required",
+          "errors": [{"code": "invoice_not_found", "status": 404}]}]
 ```
+
+(`status` 0 means "the default".)
 
 ## 3. Checks
 
-Roc has no comptime, so the rules bifrost reports as compile errors are checked in two
-places, with the same rule names:
+Roc has no comptime, so the rules bifrost reports as compile errors run in the host at
+startup, from the same code (`host.rest.check` and `host.rest.duplicate`), with the
+same rule names: `http-path-syntax`, `http-reserved-path`, `http-param-unknown-field`,
+`http-param-type`, `http-get-read-only`, `http-body-method`, `http-reserved-field`,
+`http-status`, `http-location-unknown-field`, `http-idempotency-gated`,
+`http-error-unknown`, `http-error-status` and `http-route-duplicate`. Their table is in
+bifrost's `docs/rest-bindings.md`.
 
-- **`Op.check`** (its problems go out in `roc_describe`, and the host refuses to serve
-  while there are any): per-op rules
-  that need only the descriptor: `http-param-unknown-field` (a `{param}` not in the input
-  schema), `http-param-type`, `http-get-read-only`, `http-body-method`,
-  `http-reserved-path`, `http-location-unknown-field`, `http-idempotency-gated`, and
-  `http-route-duplicate` across the `ops` list.
-- **The host** (`bifrost_host` match-table build) repeats `http-route-duplicate`, so a
-  broken descriptor can never serve two ops on one route.
+A violation becomes a contract problem, like the ones `Op.check` reports, and the host
+refuses to serve:
 
-The problems come back in the same list `Op.check` already returns, so the app's
-`expect Op.check(ops) == []` test and the host report them like today's problems.
+```
+galdr: contract problem: invoice.delete: binds GET /invoices/{invoice_id}: GET is for ops whose only effect is read (/invoices/{invoice_id}) (rule http-get-read-only)
+```
 
-## 4. Host wiring (`host/src/galdr.zig`)
+`Op.check` itself adds one rule the host cannot see: `http_status`, `http_location`,
+`http_key_optional` or `http_error` on an op without `Op.http` is a problem.
 
-1. The descriptor parser reads the optional `http` member into the op table
-   (method, path split into segments, status, location, idempotency mode).
-2. `install()` copies it into `host.Route.http`, next to `idempotency_key_required`,
-   `gated_effects`, `job` and `cost`.
-3. Nothing else changes in galdr: `bifrost_host` matches the route, builds the input
-   JSON, calls the op's trampoline (`roc_load` / `roc_decide` as now), and shapes the
-   REST response.
-4. `discovery.zig`, if it shapes descriptors itself, passes `http` through; OpenAPI comes
-   from `bifrost_host`.
+## 4. Host wiring (`host/src/galdr.zig`, `discovery.zig`)
+
+1. `parseDescribe` reads the `http` list (`bindRoutes`). Each binding's
+   `host.rest.Binding.fields` come from the op's input schema properties (`type`
+   string, integer, number or boolean; a `["T","null"]` type or a one-member `anyOf`
+   counts as `T`; anything else is `other`). The facts for the rules come from the
+   descriptor: read-only from the effects, gated from `money`/`irreversible`, error
+   codes, output properties.
+2. `install()` sets `host.Route.http`. From there `bifrost_host` does the rest: it
+   matches the route in `App.handle`, assembles the input, runs the op's trampoline
+   (`roc_load` / `roc_decide` as for `/op`) and shapes the REST response (status,
+   `Location`, `Link`, `X-Trace-Id`, problem+json with the mapped statuses, 202 for
+   approvals and jobs, plans with a commit at `/op/{name}/commit`).
+3. `discovery.zig` adds the route path items from `host.rest.openapiPaths` to
+   `/openapi.json` (operation id `<op>_http`), and llms.txt says
+   "Also served as `GET /invoices/{invoice_id}`" per bound op.
 
 ## 5. Example and tests
 
-- `examples/invoicing/main.roc`: bind `invoice.get`, `invoice.list`, `invoice.create`
-  and `invoice.delete`.
-- Roc `expect` tests for `Op.http` descriptors and each `Op.check` rule.
-- Zig host tests in `galdr.zig` through `app.handle` with the fake runtime: match, 405,
-  conversion, conflicting members, REST error bodies, replay across both front doors.
-- A Hurl file `tests/rest.hurl` run by `just test`; `just conformance` must still pass
-  unchanged.
+- `examples/invoicing/main.roc` binds six ops: `POST /customers` (201,
+  `duplicate_vat_code` 409), `POST /invoices` (201 with `Location`),
+  `GET /invoices/{invoice_id}` (404), `GET /invoices`,
+  `POST /invoices/{invoice_id}/issue` and `DELETE /invoices/{invoice_id}` (404, 409).
+- Roc `expect` tests for the builders, the JSON they send and the `Op.check` rule.
+- Zig host tests in `galdr.zig` drive `app.handle` with the fake runtime: 201 and
+  `Location`, mapped errors as problem+json, a path/body conflict, a GET with a query,
+  405 with `Allow`, 202 for a gated op, the 204 default, and bad bindings as problems.
+- `tests/rest.hurl` (22 requests, shared with bifrost's example) runs in `just test`
+  on its own fresh server; `just rest` runs it alone. The agent-contract suite still
+  passes unchanged.
 
-## 6. Implementation plan
+## 6. Differences from bifrost
 
-1. Wait for (or pin) the bifrost release that ships REST bindings in `bifrost_host`
-   (see bifrost's plan, steps 1 to 6); record the pin in `docs/bifrost-coordination.md`.
-2. `Op.http` / `Op.http_with` and the descriptor member; `expect` tests.
-3. `Op.check` rules; `expect` tests.
-4. Descriptor parsing and `install()` wiring; host tests.
-5. Invoicing bindings and `tests/rest.hurl` in `just test`.
-6. `docs/target-api.md` section on bindings, `docs/DECISIONS.md` entry (REST bindings
-   are an extension beyond agent-contract), README, AGENTS.md milestone.
+- Domain errors carry no `path` pointer in galdr (bifrost's `.paths`), so a REST
+  problem for a domain error has none either.
+- Bindings are checked at startup, not at compile time.
 
-## 7. Open questions
+## 7. Later
 
-Shared with bifrost (plan mode on REST routes, list body shape, several routes per op),
-plus:
-
-1. Should `Op.http` infer the method from effects (read-only → GET, write → POST) when
-   omitted? Proposed: no, keep it explicit.
-2. Should galdr's `Op.check` failures for bindings stop startup or only drop the
-   binding with a warning? Proposed: stop startup, like other descriptor problems.
+As in bifrost: raw handlers (webhooks, HTML, uploads), auth hooks, CORS, `ETag`, and
+several routes per op. Each would need a design that keeps `hosted {}` empty.

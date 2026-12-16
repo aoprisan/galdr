@@ -142,6 +142,30 @@ pub fn openapi(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Inf
             try paths.put(gpa, try std.fmt.allocPrint(gpa, "/op/{s}/commit", .{op.name}), .{ .object = citem });
         }
     }
+    // The ops' plain HTTP routes (`Op.http`), from bifrost's REST OpenAPI generator.
+    var bound: std.ArrayList(host.rest.OpDoc) = .empty;
+    for (ops) |op| if (op.http) |b| {
+        const codes = try gpa.alloc([]const u8, op.errors.len);
+        for (op.errors, codes) |e, *c| c.* = e.code;
+        try bound.append(gpa, .{
+            .name = op.name,
+            .doc = doc(op),
+            .binding = b,
+            .input_schema = try std.json.Stringify.valueAlloc(gpa, get(op, "input_schema"), .{}),
+            .output_schema = try std.json.Stringify.valueAlloc(gpa, get(op, "output_schema"), .{}),
+            .key_required = op.key_required,
+            .error_codes = codes,
+            .pages = op.pages,
+            .may_accept = op.gated.len > 0 or op.job,
+        });
+    };
+    const rest_paths = try host.rest.openapiPaths(gpa, bound.items);
+    if (rest_paths.len > 0) {
+        const extra = try parse(gpa, try std.fmt.allocPrint(gpa, "{{{s}}}", .{rest_paths}));
+        var it = extra.object.iterator();
+        while (it.next()) |e| try paths.put(gpa, e.key_ptr.*, e.value_ptr.*);
+    }
+
     var i: std.json.ObjectMap = .empty;
     try i.put(gpa, "title", .{ .string = info.name });
     try i.put(gpa, "version", .{ .string = info.version });
@@ -168,9 +192,11 @@ pub fn llms(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Info) 
             if (effects.items.len > 0) try effects.appendSlice(gpa, ", ");
             try effects.appendSlice(gpa, @tagName(c));
         }
-        w.print("- [{s}](/_agent/ops/{s}): {s} (effects: {s}{s})\n", .{
+        w.print("- [{s}](/_agent/ops/{s}): {s} (effects: {s}{s})", .{
             op.name, op.name, doc(op), effects.items, if (op.key_required) "; needs Idempotency-Key" else "",
         }) catch return error.OutOfMemory;
+        if (op.http) |b| w.print(" Also served as `{s} {s}`.", .{ @tagName(b.method), b.path }) catch return error.OutOfMemory;
+        w.writeAll("\n") catch return error.OutOfMemory;
     }
     w.writeAll(
         \\

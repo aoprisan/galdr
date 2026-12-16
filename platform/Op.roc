@@ -15,6 +15,7 @@ Op := {
 	gated : Bool,
 	problems : List(Str),
 	next_ops : List(Str),
+	http : { method : Str, path : Str, status : U16, location : Str, key_optional : Bool, errors : List({ code : Str, status : U16 }) },
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -84,6 +85,7 @@ Op := {
 			gated: effects.any(|e| e == "money" or e == "irreversible"),
 			problems,
 			next_ops: next.map(|n| n.op),
+			http: no_http,
 			load: |input_json|
 				match Codec.parse(input_json) {
 					Ok(input) =>
@@ -137,6 +139,7 @@ Op := {
 		problems: if op.gated op.problems else op.problems.append("${op.name}: no_auto_approve needs a Money or Irreversible effect"),
 		name: op.name,
 		next_ops: op.next_ops,
+		http: op.http,
 		load: op.load,
 		decide: op.decide,
 	}
@@ -154,6 +157,74 @@ Op := {
 		name: op.name,
 		problems: op.problems,
 		next_ops: op.next_ops,
+		http: op.http,
+		load: op.load,
+		decide: op.decide,
+	}
+
+	## Also serve the op as a plain HTTP route (`docs/rest-bindings.md`), for clients
+	## that are not agents: `Op.http(op, Get, "/invoices/{invoice_id}")`. Each
+	## `{param}` names a top-level input field; the rest of the input comes from the
+	## query string (GET, DELETE) or the JSON body (POST, PUT, PATCH). The answer is the
+	## output itself (200 unless `http_status` says otherwise), errors are
+	## `application/problem+json`. The host checks the binding at startup (rules
+	## `http-*`) and refuses to serve a bad one. Not part of the op descriptor.
+	http : Op, [Get, Post, Put, Patch, Delete], Str -> Op
+	http = |op, method, path| with_http(op, |h| { method: method_name(method), path, status: h.status, location: h.location, key_optional: h.key_optional, errors: h.errors })
+
+	## The route's success status: 200 (the default), 201, 202 or 204 (no body).
+	http_status : Op, U16 -> Op
+	http_status = |op, status| with_http(op, |h| { method: h.method, path: h.path, status, location: h.location, key_optional: h.key_optional, errors: h.errors })
+
+	## A `Location` header on success, filled from output fields:
+	## `"/invoices/{invoice_id}"`.
+	http_location : Op, Str -> Op
+	http_location = |op, location| with_http(op, |h| { method: h.method, path: h.path, status: h.status, location, key_optional: h.key_optional, errors: h.errors })
+
+	## The route accepts calls without an `Idempotency-Key` (the trace id stands in, so
+	## a retry is not deduplicated). Only for routes whose op is not gated.
+	http_key_optional : Op -> Op
+	http_key_optional = |op| with_http(op, |h| { method: h.method, path: h.path, status: h.status, location: h.location, key_optional: Bool.True, errors: h.errors })
+
+	## The status a domain error gets on the route (it is 422 otherwise):
+	## `Op.http_error(op, InvoiceNotFound, 404)`. 400 to 499 except 401, 403, 407, 428
+	## and 429, or 500 to 599.
+	http_error = |op, err, status| {
+		code = JsonText.snake_case(JsonText.tag(Json.to_str(err)).name)
+		with_http(op, |h| { method: h.method, path: h.path, status: h.status, location: h.location, key_optional: h.key_optional, errors: h.errors.append({ code, status }) })
+	}
+
+	## The op's route as JSON for the host, or `None` when it has none.
+	http_json : Op -> Try(Str, [None])
+	http_json = |op| {
+		h = op.http
+		if h.method.is_empty()
+			Err(None)
+		else
+			Ok(
+				JsonText.object(
+					[
+						("op", JsonText.str(op.name)),
+						("method", JsonText.str(h.method)),
+						("path", JsonText.str(h.path)),
+						("status", h.status.to_str()),
+						("location", JsonText.str(h.location)),
+						("key", JsonText.str(if h.key_optional "optional" else "required")),
+						("errors", JsonText.array(h.errors.map(|e| JsonText.object([("code", JsonText.str(e.code)), ("status", e.status.to_str())])))),
+					],
+				),
+			)
+	}
+
+	## `op` with its route changed by `f`.
+	with_http = |op, f| {
+		descriptor: op.descriptor,
+		no_auto_approve: op.no_auto_approve,
+		gated: op.gated,
+		name: op.name,
+		problems: op.problems,
+		next_ops: op.next_ops,
+		http: f(op.http),
 		load: op.load,
 		decide: op.decide,
 	}
@@ -184,9 +255,22 @@ Op := {
 			[],
 			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
 		)
-		List.concat(List.concat(own, dupes), unknown)
+		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty())).map(|op| "${op.name}: http_status, http_location, http_key_optional and http_error need Op.http first")
+		List.concat(List.concat(List.concat(own, dupes), unknown), unbound)
 	}
 }
+
+no_http = { method: "", path: "", status: 0, location: "", key_optional: Bool.False, errors: [] }
+
+method_name : [Get, Post, Put, Patch, Delete] -> Str
+method_name = |method|
+	match method {
+		Get => "GET"
+		Post => "POST"
+		Put => "PUT"
+		Patch => "PATCH"
+		Delete => "DELETE"
+	}
 
 ## `customer_not_found` -> `Customer not found`.
 title_of : Str -> Str
@@ -275,3 +359,19 @@ expect {
 	op = Op.define({ name: "thing.get", doc: "Test op.", effects: [Read], idempotency: None, checks: |input| [Check.length("/id", input.id, 1, 3)], load: |_| [], decide: test_decide, errors: [Gone], next: [] })
 	Op.load(op, "{\"id\":\"abcd\"}") == "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"must be 1 to 3 characters, got 4\",\"path\":\"/id\"}}"
 }
+
+expect Op.http_json(test_op("thing.get", [Read], None, [])) == Err(None)
+
+expect
+	Op.http_json(Op.http(test_op("thing.get", [Read], None, []), Get, "/things/{id}"))
+	== Ok("{\"op\":\"thing.get\",\"method\":\"GET\",\"path\":\"/things/{id}\",\"status\":0,\"location\":\"\",\"key\":\"required\",\"errors\":[]}")
+
+expect {
+	routed = Op.http(test_op("thing.make", [Write], KeyRequired, []), Post, "/things")
+	op = Op.http_error(Op.http_key_optional(Op.http_location(Op.http_status(routed, 201), "/things/{id}")), Gone, 410)
+	Op.http_json(op) == Ok("{\"op\":\"thing.make\",\"method\":\"POST\",\"path\":\"/things\",\"status\":201,\"location\":\"/things/{id}\",\"key\":\"optional\",\"errors\":[{\"code\":\"gone\",\"status\":410}]}")
+}
+
+expect Op.check([Op.http_status(test_op("thing.make", [Write], KeyRequired, []), 201)]) == ["thing.make: http_status, http_location, http_key_optional and http_error need Op.http first"]
+
+expect Op.descriptor(Op.http(test_op("thing.get", [Read], None, []), Get, "/things/{id}")) == Op.descriptor(test_op("thing.get", [Read], None, []))

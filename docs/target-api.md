@@ -86,6 +86,10 @@ Two behaviours come from the declaration and need no code in `decide`:
 - **Jobs.** `Op.job(Op.define({...}))` runs the op in the background. A live call with
   valid input answers 202 `job_started` with a job URL to poll or stream, and plan mode
   still answers at once (agent-contract 2.1).
+- **REST routes.** `Op.http(op, Get, "/invoices/{invoice_id}")` also serves the op as a
+  plain HTTP route for clients that are not agents; `Op.http_status`,
+  `Op.http_location`, `Op.http_key_optional` and `Op.http_error` shape it. The answer is
+  the output itself, errors are `application/problem+json` (`docs/rest-bindings.md`).
 
 ## 3. The decision
 

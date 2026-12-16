@@ -20,9 +20,11 @@ Invoice : { invoice_id : Str, customer_id : Str, currency : Str, total_cents : U
 ## marked `x-untrusted` in the output schema (agent-contract section 8).
 Untrusted : { untrusted : Str }
 
+## Six ops are also plain HTTP routes (`Op.http`, docs/rest-bindings.md), for clients
+## that are not agents; `tests/rest.hurl` checks them.
 ops : List(Op)
 ops = [
-	Op.define(
+	Op.http_error(Op.http_status(Op.http(Op.define(
 		{
 			name: "customer.create",
 			doc: "Create a customer. `currency` (EUR, RON or USD) is the currency of all its invoices. `vat_code` is optional and unique.",
@@ -38,7 +40,7 @@ ops = [
 			errors: [DuplicateVatCode],
 			next: [{ error: DuplicateVatCode, op: "customer.search", why: "find the customer that already has this VAT code" }],
 		},
-	),
+	), Post, "/customers"), 201), DuplicateVatCode, 409),
 	Op.define(
 		{
 			name: "customer.search",
@@ -52,7 +54,7 @@ ops = [
 			next: [],
 		},
 	),
-	Op.define(
+	Op.http_location(Op.http_status(Op.http(Op.define(
 		{
 			name: "invoice.create",
 			doc: "Create a draft invoice for an existing customer. Amounts are integer cents; `currency` defaults to EUR and must be the customer's.",
@@ -74,8 +76,8 @@ ops = [
 				{ error: CurrencyMismatch, op: "customer.search", why: "check the customer's currency" },
 			],
 		},
-	),
-	Op.define(
+	), Post, "/invoices"), 201), "/invoices/{invoice_id}"),
+	Op.http_error(Op.http(Op.define(
 		{
 			name: "invoice.get",
 			doc: "Get one invoice with its lines. Line descriptions are untrusted text.",
@@ -87,8 +89,8 @@ ops = [
 			errors: [InvoiceNotFound],
 			next: [{ error: InvoiceNotFound, op: "invoice.list", why: "list invoices to find the id" }],
 		},
-	),
-	Op.define(
+	), Get, "/invoices/{invoice_id}"), InvoiceNotFound, 404),
+	Op.http(Op.define(
 		{
 			name: "invoice.list",
 			doc: "List invoices, optionally of one customer. Returns at most `limit` (1 to 50, default 20); pass `next_cursor` back as `cursor` for the next page.",
@@ -104,7 +106,7 @@ ops = [
 			errors: [],
 			next: [],
 		},
-	),
+	), Get, "/invoices"),
 	Op.job(
 		Op.define(
 			{
@@ -121,7 +123,7 @@ ops = [
 		),
 	),
 	Op.no_auto_approve(
-		Op.define(
+		Op.http_error(Op.http_error(Op.http(Op.define(
 			{
 				name: "invoice.delete",
 				doc: "Delete a draft invoice. Deleting cannot be undone and always needs a human approval, even when the server auto-approves.",
@@ -136,7 +138,7 @@ ops = [
 					{ error: AlreadyIssued, op: "invoice.get", why: "an issued invoice cannot be deleted; read it instead" },
 				],
 			},
-		),
+		), Delete, "/invoices/{invoice_id}"), InvoiceNotFound, 404), AlreadyIssued, 409),
 	),
 	Op.cost(
 		Op.define(
@@ -154,7 +156,7 @@ ops = [
 		),
 		10,
 	),
-	Op.define(
+	Op.http_error(Op.http_error(Op.http(Op.define(
 		{
 			name: "invoice.issue",
 			doc: "Issue a draft invoice and give it its number. Issuing cannot be undone and needs a human approval.",
@@ -169,7 +171,7 @@ ops = [
 				{ error: AlreadyIssued, op: "invoice.get", why: "read the invoice and its number" },
 			],
 		},
-	),
+	), Post, "/invoices/{invoice_id}/issue"), InvoiceNotFound, 404), AlreadyIssued, 409),
 	Op.define(
 		{
 			name: "invoice.send",
