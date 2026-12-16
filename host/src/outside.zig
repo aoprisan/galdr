@@ -4,6 +4,8 @@
 //! anything, and a `call`, which `Tx.external` makes in a live call. The only service
 //! so far is a fake `mail.send` for the reference app: it sends nothing and answers a
 //! message id derived from the call's retry-stable key, so a retry answers the same id.
+//! `payments.transfer`, the fake behind every `Money` effect, moves nothing and answers
+//! a payment id the same way.
 const std = @import("std");
 const host = @import("bifrost_host");
 
@@ -16,7 +18,11 @@ pub const Service = struct {
 
 pub const services = [_]Service{
     .{ .name = "mail.send", .planned = "{\"message_id\":\"msg_planned\"}", .call = fakeMailSend },
+    .{ .name = money_service, .planned = "{\"payment_id\":\"pay_planned\"}", .call = fakePaymentsTransfer },
 };
+
+/// The service every `Money` effect moves money through (`Tx.money`).
+pub const money_service = "payments.transfer";
 
 pub fn find(name: []const u8) ?*const Service {
     for (&services) |*s| if (std.mem.eql(u8, s.name, name)) return s;
@@ -36,6 +42,13 @@ fn dispatch(_: ?*const anyopaque, req: host.ExternalRequest) anyerror![]const u8
 fn fakeMailSend(req: host.ExternalRequest) anyerror![]const u8 {
     const hash = std.hash.Wyhash.hash(0, req.key);
     return std.fmt.allocPrint(req.arena, "{{\"message_id\":\"msg_{x:0>16}\"}}", .{hash});
+}
+
+/// `payments.transfer`: `{amount_cents, currency, to}` -> `{payment_id}`. Moves nothing;
+/// the id is `pay_` and 16 hex digits of the key's Wyhash.
+fn fakePaymentsTransfer(req: host.ExternalRequest) anyerror![]const u8 {
+    const hash = std.hash.Wyhash.hash(0, req.key);
+    return std.fmt.allocPrint(req.arena, "{{\"payment_id\":\"pay_{x:0>16}\"}}", .{hash});
 }
 
 test "mail.send answers the same msg_ id for the same key" {
