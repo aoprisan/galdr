@@ -1,0 +1,41 @@
+{
+  "trace": "tr_285cf95b41c25086",
+  "op": "invoice.create",
+  "mode": "live",
+  "input": {
+    "customer_id": "cus_7a5cf9830b03be84",
+    "currency": "USD",
+    "lines": [
+      {
+        "description": "a",
+        "amount_cents": 1
+      }
+    ]
+  },
+  "idempotency_key": "fx-inv-usd",
+  "id_seed": "fx-inv-usd",
+  "now_ns": 1797403644956709720,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "customer",
+      "id": "cus_7a5cf9830b03be84",
+      "version": 1,
+      "record": {
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "name": "Acme SRL",
+        "vat_code": "RO1"
+      }
+    }
+  ],
+  "decision": {
+    "status": 422,
+    "ok": false,
+    "code": "currency_mismatch"
+  },
+  "effects": [],
+  "started_at": "2026-12-16T06:47:24Z",
+  "duration_ms": 0
+}

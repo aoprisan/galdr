@@ -1,0 +1,60 @@
+{
+  "trace": "tr_aa91607dcae58f51",
+  "op": "invoice.create",
+  "mode": "live",
+  "input": {
+    "customer_id": "cus_7a5cf9830b03be84",
+    "lines": [
+      {
+        "description": "Consulting",
+        "amount_cents": 150000
+      },
+      {
+        "description": "Travel",
+        "amount_cents": 4500
+      }
+    ]
+  },
+  "idempotency_key": "fx-inv",
+  "id_seed": "fx-inv",
+  "now_ns": 1797403644758356641,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "customer",
+      "id": "cus_7a5cf9830b03be84",
+      "version": 1,
+      "record": {
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "name": "Acme SRL",
+        "vat_code": "RO1"
+      }
+    },
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 0,
+      "record": null
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "invoice_id": "inv_c0c3de02abf17fd6",
+      "total_cents": 154500
+    }
+  },
+  "effects": [
+    {
+      "kind": "insert",
+      "target": "invoice",
+      "summary": "insert invoice inv_c0c3de02abf17fd6"
+    }
+  ],
+  "started_at": "2026-12-16T06:47:24Z",
+  "duration_ms": 0
+}

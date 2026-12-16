@@ -1,0 +1,22 @@
+{
+  "trace": "tr_b9e2c92c282b1415",
+  "op": "customer.create",
+  "mode": "live",
+  "input": {
+    "name": "Pound Ltd",
+    "currency": "GBP"
+  },
+  "idempotency_key": "fx-cus-3",
+  "id_seed": "fx-cus-3",
+  "now_ns": 1797403644564248873,
+  "replayable": true,
+  "reads": [],
+  "decision": {
+    "status": 400,
+    "ok": false,
+    "code": "invalid_input"
+  },
+  "effects": [],
+  "started_at": "2026-12-16T06:47:24Z",
+  "duration_ms": 0
+}
