@@ -229,7 +229,9 @@ Codec := [].{
 						}
 						$i = $i + 1
 					}
-					Ok(Done(pop(emit($st, "},\"required\":[${Str.join_with($required, ",")}]}"))))
+					# `{ untrusted : Str }` is untrusted text (agent-contract section 8).
+					marker = if $required == ["\"untrusted\""] and $i == 1 ",\"x-untrusted\":true" else ""
+					Ok(Done(pop(emit($st, "},\"required\":[${Str.join_with($required, ",")}]${marker}}"))))
 				}
 				Parse => {
 					var $t = ws(s)
@@ -681,4 +683,11 @@ expect {
 	f : { a : { x : Str }, b : { x ?: Str } } -> {}
 	f = |_| {}
 	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[\"x\"]},\"b\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[]}},\"required\":[\"a\",\"b\"]}")
+}
+
+expect {
+	# A record of just `untrusted : Str` is untrusted text: its schema says so.
+	f : I64, {} -> Try({ output : { name : { untrusted : Str } }, effects : List(Str) }, [Nope])
+	f = |_, _| Err(Nope)
+	Codec.schema_of_output(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"untrusted\":{\"type\":\"string\"}},\"required\":[\"untrusted\"],\"x-untrusted\":true}},\"required\":[\"name\"]}")
 }
