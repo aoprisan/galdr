@@ -8,3 +8,4 @@ host/zig-out/
 .zig-cache/
 platform/targets/
 zig-pkg/
+/invoicing-dev
