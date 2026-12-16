@@ -15,7 +15,9 @@
 //!   a message per ticker per interval (`{symbol, bid, ask, last, volume, seq}`), a
 //!   random walk from `seed`; every `outage_every` rounds it disconnects for
 //!   `outage_ms`. Ignores what is sent to it.
-//! - `tcp-frames`: `{host, port, framing="lines"|"length", stale_ms=0}`; each frame
+//! - `tcp-frames`: `{host, port, framing="lines"|"length", stale_ms=0, hello=""}`;
+//!   `hello` is written as is, unframed, on connect (a protocol's greeting, such as
+//!   IBKR's `API\u0000` before its framed version range); each frame
 //!   (a line, or a 4-byte big-endian length then the bytes) is a message, its JSON if it
 //!   parses, else a string. No frame for `stale_ms` (when not 0) reconnects. A sent
 //!   message is written as a frame: a string as its bytes, anything else as JSON.
@@ -565,6 +567,11 @@ fn tcpFrames(t: *host.TaskCtx, i: usize) !void {
     var wbuf: [4096]u8 = undefined;
     var reader = s.reader(io, &rbuf);
     var writer = s.writer(io, &wbuf);
+    const hello = cfgStr(i, "hello", "");
+    if (hello.len > 0) {
+        try writer.interface.writeAll(hello);
+        try writer.interface.flush();
+    }
     try emit(t, i, "{\"event\":\"connected\"}");
     defer emit(t, i, "{\"event\":\"disconnected\"}") catch {};
     var out = try io.concurrent(Writer(TcpOut, TcpOut.write, null).loop, .{ t, i, TcpOut{ .w = &writer.interface, .lines = lines } });
@@ -950,4 +957,131 @@ test "ingest: loads, puts in memory, publishes, sends, records; a bad effect wri
     try testing.expect(std.mem.indexOf(u8, doc, "\"events\":4,\"failures\":1") != null);
     try testing.expect(std.mem.indexOf(u8, doc, "rule source-effects") != null);
     try testing.expect(try document(arena, "nope") == null);
+}
+
+/// Runs adapter 0 of `config` (a JSON object, `{port}` filled in with a fresh
+/// listener's) while `server` plays the other end; then cancels it and returns the
+/// source's `/_agent/sources` document.
+fn adapterRig(arena: std.mem.Allocator, adapter: Adapter, config_fmt: []const u8, server: *const fn (Io, Io.net.Stream) anyerror!void) ![]const u8 {
+    const io = testing.io;
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    const addr = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try addr.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const port = listener.socket.address.getPort();
+    var cfg_buf: [256]u8 = undefined;
+    const cfg_text = try std.mem.replaceOwned(u8, arena, config_fmt, "{port}", try std.fmt.bufPrint(&cfg_buf, "{d}", .{port}));
+    const config = try std.json.parseFromSliceLeaky(std.json.Value, arena, cfg_text, .{});
+    const infos = try arena.dupe(Info, &.{.{ .name = "src", .adapter = adapter, .config = config, .every_ms = 0, .memory = &.{} }});
+    const empty = struct {
+        fn load(_: ?*anyopaque, a: std.mem.Allocator, _: []const u8, _: []const u8) error{OutOfMemory}![]const u8 {
+            return a.dupe(u8, "{\"ok\":true,\"queries\":[]}");
+        }
+        fn ingest(_: ?*anyopaque, a: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8) error{OutOfMemory}![]const u8 {
+            return a.dupe(u8, "{\"ok\":true,\"effects\":[]}");
+        }
+    };
+    testing.allocator.free(try install(io, testing.allocator, infos, .{ .load = empty.load, .ingest = empty.ingest }));
+    try queue(0, "{\"x\":1}");
+    var t: host.TaskCtx = .{ .io = io, .gpa = testing.allocator, .name = "src", .feed = .{ .io = io, .gpa = testing.allocator, .store = &store, .hub = null }, .arena_state = .init(testing.allocator) };
+    defer t.arena_state.deinit();
+    var task = try io.concurrent(runAdapter, .{ &t, 0 });
+    const conn = try listener.accept(io);
+    defer conn.close(io);
+    try server(io, conn);
+    // Let the adapter take what was sent, then stop it.
+    for (0..200) |_| {
+        if (g_states[0].events >= 3) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    task.cancel(io) catch {};
+    return (try document(arena, "src")).?;
+}
+
+test "tcp-frames: a hello, then length frames in and out" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    defer reset();
+    const doc = try adapterRig(arena_state.allocator(), .@"tcp-frames", "{\"host\":\"127.0.0.1\",\"port\":{port},\"framing\":\"length\",\"hello\":\"API\\u0000\"}", struct {
+        fn serve(io: Io, s: Io.net.Stream) anyerror!void {
+            var rb: [256]u8 = undefined;
+            var wb: [256]u8 = undefined;
+            var r = s.reader(io, &rb);
+            var w = s.writer(io, &wb);
+            try testing.expectEqualStrings("API\x00", try r.interface.take(4));
+            try w.interface.writeInt(u32, 5, .big);
+            try w.interface.writeAll("15\x001\x00");
+            try w.interface.flush();
+            try testing.expectEqual(@as(u32, 7), try r.interface.takeInt(u32, .big));
+            try testing.expectEqualStrings("{\"x\":1}", try r.interface.take(7));
+        }
+    }.serve);
+    try testing.expect(std.mem.indexOf(u8, doc, "\"data\":\"15\\u00001\\u0000\"") != null);
+}
+
+test "tcp-frames: lines in, a line out" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    defer reset();
+    const doc = try adapterRig(arena_state.allocator(), .@"tcp-frames", "{\"host\":\"127.0.0.1\",\"port\":{port}}", struct {
+        fn serve(io: Io, s: Io.net.Stream) anyerror!void {
+            var rb: [256]u8 = undefined;
+            var wb: [256]u8 = undefined;
+            var r = s.reader(io, &rb);
+            var w = s.writer(io, &wb);
+            try w.interface.writeAll("{\"a\":1}\nplain\n");
+            try w.interface.flush();
+            try testing.expectEqualStrings("{\"x\":1}\n", try r.interface.takeDelimiterInclusive('\n'));
+        }
+    }.serve);
+    try testing.expect(std.mem.indexOf(u8, doc, "\"data\":{\"a\":1}") != null);
+    try testing.expect(std.mem.indexOf(u8, doc, "\"data\":\"plain\"") != null);
+}
+
+test "websocket-json: a text frame in, a masked frame out" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    defer reset();
+    const doc = try adapterRig(arena_state.allocator(), .@"websocket-json", "{\"url\":\"ws://127.0.0.1:{port}/feed\"}", struct {
+        fn serve(io: Io, s: Io.net.Stream) anyerror!void {
+            var rb: [1024]u8 = undefined;
+            var wb: [256]u8 = undefined;
+            var r = s.reader(io, &rb);
+            var w = s.writer(io, &wb);
+            try testing.expect(std.mem.startsWith(u8, try r.interface.takeDelimiterInclusive('\n'), "GET /feed HTTP/1.1"));
+            while (std.mem.trimEnd(u8, try r.interface.takeDelimiterInclusive('\n'), "\r\n").len > 0) {}
+            try w.interface.writeAll("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+            try w.interface.writeAll(&.{ 0x81, 7 });
+            try w.interface.writeAll("{\"b\":2}");
+            try w.interface.flush();
+            const head = try r.interface.takeArray(2);
+            try testing.expectEqual(@as(u8, 0x81), head[0]);
+            try testing.expectEqual(@as(u8, 0x80 | 7), head[1]);
+            const mask = (try r.interface.takeArray(4)).*;
+            const body = try r.interface.take(7);
+            for (body, 0..) |*b, k| b.* ^= mask[k % 4];
+            try testing.expectEqualStrings("{\"x\":1}", body);
+        }
+    }.serve);
+    try testing.expect(std.mem.indexOf(u8, doc, "\"data\":{\"b\":2}") != null);
+}
+
+test "http-poll: the body and the status" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    defer reset();
+    const doc = try adapterRig(arena_state.allocator(), .@"http-poll", "{\"url\":\"http://127.0.0.1:{port}/status\",\"interval_ms\":5000}", struct {
+        fn serve(io: Io, s: Io.net.Stream) anyerror!void {
+            var rb: [1024]u8 = undefined;
+            var wb: [256]u8 = undefined;
+            var r = s.reader(io, &rb);
+            var w = s.writer(io, &wb);
+            try testing.expect(std.mem.startsWith(u8, try r.interface.takeDelimiterInclusive('\n'), "GET /status HTTP/1.1"));
+            while (std.mem.trimEnd(u8, try r.interface.takeDelimiterInclusive('\n'), "\r\n").len > 0) {}
+            try w.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"c\":3}");
+            try w.interface.flush();
+        }
+    }.serve);
+    try testing.expect(std.mem.indexOf(u8, doc, "\"status\":200,\"data\":{\"c\":3}") != null);
 }
