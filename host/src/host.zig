@@ -72,6 +72,23 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
 /// arguments (checked by `--check-host`); the result is copied out and released.
 const roc_runtime: galdr.Runtime = .{ .load = rocLoad, .decide = rocDecide };
 
+/// `galdr.sources.Runtime` backed by `roc_ingest_load` / `roc_ingest`.
+const roc_sources: galdr.sources.Runtime = .{ .load = rocIngestLoad, .ingest = rocIngest };
+
+fn rocIngestLoad(_: ?*anyopaque, arena: std.mem.Allocator, source: []const u8, event: []const u8) error{OutOfMemory}![]const u8 {
+    const rh = g_roc_host.?;
+    const out = abi.roc_ingest_load(abi.RocStr.fromSlice(source, rh), abi.RocStr.fromSlice(event, rh));
+    defer out.decref(rh);
+    return arena.dupe(u8, out.asSlice());
+}
+
+fn rocIngest(_: ?*anyopaque, arena: std.mem.Allocator, source: []const u8, event: []const u8, loaded: []const u8) error{OutOfMemory}![]const u8 {
+    const rh = g_roc_host.?;
+    const out = abi.roc_ingest(abi.RocStr.fromSlice(source, rh), abi.RocStr.fromSlice(event, rh), abi.RocStr.fromSlice(loaded, rh));
+    defer out.decref(rh);
+    return arena.dupe(u8, out.asSlice());
+}
+
 fn rocLoad(_: ?*anyopaque, arena: std.mem.Allocator, op: []const u8, input: []const u8) error{OutOfMemory}![]const u8 {
     const rh = g_roc_host.?;
     const out = abi.roc_load(abi.RocStr.fromSlice(op, rh), abi.RocStr.fromSlice(input, rh));
@@ -230,7 +247,7 @@ fn serve() c_int {
         std.log.err("galdr: GALDR_MAX_BODY must be a number of bytes, got \"{s}\"", .{text});
         return 2;
     } else (bifrost_host.ServeOptions{}).max_body;
-    const options: bifrost_host.ServeOptions = .{
+    var options: bifrost_host.ServeOptions = .{
         .port = port,
         .db_path = db_path,
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
@@ -259,6 +276,13 @@ fn serve() c_int {
             return 2;
         },
     } else null;
+    // Sources: their tasks, the tables they keep in memory, and shutdown on SIGINT /
+    // SIGTERM (tasks and the server stop; the process exits 0).
+    options.tasks = galdr.sources.install(io, gpa, described.sources, roc_sources) catch return 1;
+    options.memory_tables = galdr.sources.memoryTables(arena, described.sources) catch return 1;
+    var shutdown: bifrost_host.Shutdown = .{};
+    bifrost_host.handleSignals(&shutdown);
+    options.shutdown = &shutdown;
     if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
     const app: bifrost_host.App = .{
         .io = io,
