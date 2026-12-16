@@ -70,3 +70,19 @@ galdr moved to `v0.2.0` with no change to bifrost. galdr uses:
 Not used yet: cost budgets (`Route.cost`, `ServeOptions.cost_budget`) and outside
 calls (`Tx.external`, `ServeOptions.externals`). galdr still answers 501 for `External`
 and `Money` effects.
+
+## 8. v0.3.0: never-auto-approved ops, cost budgets, outside calls
+
+galdr moved to tag `v0.3.0` (`594583c`) with no change to bifrost, and now uses
+everything section 7 listed as unused:
+
+- **`App.auto_approve_except`** from the ops marked `Op.no_auto_approve`
+  (`invoice.delete`).
+- **Cost.** `Route.cost` from the descriptor's `cost`; `App.cost_budget` from
+  `GALDR_COST_BUDGET`. `Request.caller` (the peer IP) is the budget's key.
+- **Outside calls.** `App.externals` routes calls to `host/src/outside.zig`;
+  `Tx.external` is called between the two decides (`docs/DECISIONS.md`). Plan mode,
+  trace replay and commit-reruns-live are bifrost's and needed nothing from galdr.
+
+Nothing open for bifrost. Section 4 (Windows) still stands.
+

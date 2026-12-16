@@ -112,6 +112,21 @@ record and is stored as its JSON encoding.
 The host rejects any effect whose class is not in the op's `effects` list, and any
 `Money` effect without an approval.
 
+An `External` effect is a call to an outside service that the host provides
+(`host/src/outside.zig`). `decide` runs twice: first without the response, to name
+the calls; the host makes them (a plan gets the service's planned response) and runs
+`decide` again with the responses in `loaded.external`, keyed by service name with
+`.` as `_`. Type the field as optional and return the same calls both times:
+
+```roc
+SendLoaded : { invoice : Try(Invoice, [NotFound]), external ?: { mail_send : { message_id : Str } } }
+message_id = match loaded.?external { Ok(r) => r.mail_send.message_id, Err(_) => "" }
+```
+
+Op modifiers wrap `Op.define`: `Op.job` (run in the background), `Op.cost(op, units)`
+(charged against the caller's budget, `GALDR_COST_BUDGET`), and `Op.no_auto_approve`
+(a gated op that always waits for a human).
+
 ## 4. Open design questions (resolve in order)
 
 1. **JSON codecs.** *Resolved (M2).* Roc 0.1 derives parsers and encoders for any type
