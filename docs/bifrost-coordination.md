@@ -94,6 +94,6 @@ v0.3.0 could only list outside calls as `external`. aoprisan/bifrost#17 adds
 kind `money` and `"money": true` in records. It is merged (`1ef9291`, version 0.5.0,
 which also carries the untagged v0.4.1 work); galdr pins that commit.
 
-Open: push the tag `v0.5.0` at `1ef9291` (this session cannot push tags), then move
-galdr's pin URL to `#v0.5.0` (the hash stays the same).
+The tag `v0.5.0` (`cb4d6ef`) came after one more merge (aoprisan/bifrost#18, a std.Io
+transport galdr does not use); galdr pins the tag's commit.
 
