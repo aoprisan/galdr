@@ -44,6 +44,10 @@ from the same commit. So the release URL is the one CI publishes, never a local 
   **no SBOM**: `just bundle` failed to write it at that commit (fixed since), and an SBOM
   for this exact archive cannot be rebuilt outside that CI run. Later releases carry
   `platform.spdx.json`.
+- **v0.2.0** (2026-12-16, agent-contract v0.2.0): https://github.com/aoprisan/galdr/releases/tag/v0.2.0,
+  archive `7Mtyx8PzeL6mxvdfKhxAvGCtQgnXqmXovjWgcTxH5DKk.tar.zst`, with SBOM.
+- **v0.3.0** (2026-12-16, agent-contract v0.3.0): https://github.com/aoprisan/galdr/releases/tag/v0.3.0,
+  archive `CZNaJZxv3jVM9djgkpyiKPFDgJZ6qTgYNsfWDRhjgqP1.tar.zst`, with SBOM.
 
 ## Targets
 

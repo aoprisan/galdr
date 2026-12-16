@@ -82,8 +82,11 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       (`Op.cost`, `invoice.export`, `GALDR_COST_BUDGET`), and outside calls by two-phase
       decide (`Effect.external`, `invoice.send` through a fake `mail.send` in the host).
       The whole v0.3.0 suite passes (13 files).
-- [ ] **M10: next.** Candidates: input `Check`s in the published schemas; `Money`
-      effects; reproducible bundles across machines; Windows; the roc-awesome entry.
+- [x] **M10: checks in schemas.** An op's `checks` appear in its published input schema
+      (`minLength`/`maxLength`, `minimum`/`maximum`, `minItems`/`maxItems`, `enum`), so
+      discovery and MCP show the limits the server enforces.
+- [ ] **M11: next.** Candidates: `Money` effects; more than one call per outside service;
+      reproducible bundles across machines; Windows; the roc-awesome entry.
 
 ## Definition of done
 

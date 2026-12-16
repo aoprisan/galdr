@@ -2,6 +2,17 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M10, checks in the published input schemas. A `Check` now carries its JSON
+  Schema keywords next to its outcome, and `Op.define` finds them by running the op's
+  `checks` on a sample input: Codec's schema mode already builds a value as it walks
+  the type (strings empty, numbers 0), with every optional field present and one item
+  per list, so every check is reached. The keywords are written in during the schema
+  pass at the value's JSON Pointer; list items are pointed to as `/0`, the index a
+  check on the one-item sample uses. A check's keyword replaces a type default
+  (`minimum` 0 for unsigned integers). Limits: a check whose presence depends on input
+  values (other than `when_present` and `each`) is published as it applies to the
+  sample, and a check on a path the sample does not have (`/lines/3`) is not
+  published; the server still enforces both. The host and bifrost are unchanged.
 - 2026-12-16: M9, agent-contract v0.3.0 on bifrost `v0.3.0`. **External effects use a
   two-phase decide.** `decide` returns `Effect.external(service, request)`; the host
   makes each call through `Tx.external` and runs `decide` again with the responses in
