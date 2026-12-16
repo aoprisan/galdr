@@ -39,6 +39,8 @@ pub const OpInfo = struct {
     /// The op's `money` and `irreversible` classes: a live call waits for a human
     /// approval (bifrost's gate) unless the app runs with auto-approve.
     gated: []const host.EffectKind = &.{},
+    /// The descriptor's `cost` (`Op.cost`): units one call spends from the caller's budget.
+    cost: u32 = 0,
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -59,6 +61,8 @@ pub const App = struct {
     /// Contract problems the platform found (`Op.check`); the host refuses to serve
     /// while there are any.
     problems: []const []const u8,
+    /// Gated ops that wait for a human even under auto-approve (`Op.no_auto_approve`).
+    no_auto_approve: []const []const u8 = &.{},
     /// `[descriptor...]`, served at `/_agent/ops`.
     ops_index: []const u8,
     descriptors: []const host.Descriptor,
@@ -98,6 +102,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         var gated: std.ArrayList(host.EffectKind) = .empty;
         if (classes.contains(.money)) try gated.append(gpa, .money);
         if (classes.contains(.irreversible)) try gated.append(gpa, .irreversible);
+        const cost: u32 = if (d.object.get("cost")) |c| (if (c == .integer and c.integer >= 0 and c.integer <= std.math.maxInt(u32)) @intCast(c.integer) else return error.InvalidDescribe) else 0;
         const job = if (d.object.get("job")) |j| (if (j == .bool) j.bool else return error.InvalidDescribe) else false;
         const doc_json = std.json.Stringify.valueAlloc(gpa, d, .{}) catch return error.OutOfMemory;
         op.* = .{
@@ -110,6 +115,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             .pages = pages,
             .job = job,
             .gated = gated.items,
+            .cost = cost,
         };
         desc.* = .{ .name = name, .json = doc_json };
     }
@@ -122,6 +128,14 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         problems = out;
     }
 
+    var no_auto: []const []const u8 = &.{};
+    if (root.object.get("no_auto_approve")) |p| {
+        if (p != .array) return error.InvalidDescribe;
+        const out = try gpa.alloc([]const u8, p.array.items.len);
+        for (p.array.items, out) |v, *o| o.* = if (v == .string) v.string else return error.InvalidDescribe;
+        no_auto = out;
+    }
+
     var aw: std.Io.Writer.Allocating = .init(gpa);
     aw.writer.writeAll("[") catch return error.OutOfMemory;
     for (ops, 0..) |op, i| {
@@ -129,7 +143,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .ops_index = aw.written(), .descriptors = descs };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = descs };
 }
 
 /// When the descriptor's output schema has a top-level `next_cursor` (see platform
@@ -172,6 +186,7 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .idempotency_key_required = op.key_required,
         .gated_effects = op.gated,
         .job = op.job,
+        .cost = op.cost,
     };
     return route_table[0..app.ops.len];
 }
@@ -602,6 +617,24 @@ test "parseDescribe reads classes, idempotency and errors" {
     try testing.expectEqualSlices(host.EffectKind, &.{.irreversible}, app.ops[4].gated);
     try testing.expectEqual(@as(usize, 0), app.ops[0].gated.len);
     try testing.expectError(error.InvalidDescribe, parseDescribe(arena_state.allocator(), "{\"ops\":[{}]}"));
+}
+
+test "parseDescribe reads cost and the ops that never auto-approve" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const app = try parseDescribe(a,
+        \\{"ops":[{"name":"t.x","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[],"cost":10},
+        \\ {"name":"t.del","doc":"","input_schema":{},"output_schema":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]}],
+        \\ "problems":[],"no_auto_approve":["t.del"]}
+    );
+    try testing.expectEqual(@as(u32, 10), app.ops[0].cost);
+    try testing.expectEqual(@as(u32, 0), app.ops[1].cost);
+    try testing.expectEqual(@as(usize, 1), app.no_auto_approve.len);
+    try testing.expectEqualStrings("t.del", app.no_auto_approve[0]);
+    const routes = install(app, .{ .load = fake.load, .decide = fake.decide });
+    try testing.expectEqual(@as(u32, 10), routes[0].cost);
+    try testing.expectError(error.InvalidDescribe, parseDescribe(a, "{\"ops\":[{\"name\":\"t\",\"doc\":\"\",\"input_schema\":{},\"output_schema\":{},\"effects\":[],\"idempotency\":\"none\",\"errors\":[],\"cost\":-1}]}"));
 }
 
 test "errors: 428, invalid_input with path, domain error with next, unknown op" {
