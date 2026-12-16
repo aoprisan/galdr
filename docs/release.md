@@ -48,6 +48,9 @@ from the same commit. So the release URL is the one CI publishes, never a local 
   archive `7Mtyx8PzeL6mxvdfKhxAvGCtQgnXqmXovjWgcTxH5DKk.tar.zst`, with SBOM.
 - **v0.3.0** (2026-12-16, agent-contract v0.3.0): https://github.com/aoprisan/galdr/releases/tag/v0.3.0,
   archive `CZNaJZxv3jVM9djgkpyiKPFDgJZ6qTgYNsfWDRhjgqP1.tar.zst`, with SBOM.
+- **v0.4.0** (2026-12-16, agent-contract v0.3.0; input checks in the schemas):
+  https://github.com/aoprisan/galdr/releases/tag/v0.4.0, archive
+  `CdbQs1E4gc3aHrEmcLAouhkfcduPnctZaNh81yUmQGEX.tar.zst`, with SBOM.
 
 ## Targets
 
