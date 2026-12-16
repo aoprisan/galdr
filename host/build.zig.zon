@@ -5,9 +5,9 @@
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         // 0.7.0 (REST routes, app backends; docs/bifrost-coordination.md).
-        // Pinned by commit; see docs/DECISIONS.md (M3).
+        // Pinned by tag (and hash); see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#c7d028e6188941d93f092f1d803d4293515b9396",
+            .url = "git+https://github.com/aoprisan/bifrost#v0.7.0",
             .hash = "bifrost-0.7.0-IQych6E7CQA8OyCEo1D1RJBWX3ahL8TOub9RF8fFFreB",
         },
     },

@@ -99,14 +99,14 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       by bifrost's `host.rest` (0.6.0, pinned by commit); the host checks bindings at
       startup (rules `http-*`) and adds them to OpenAPI. Six invoicing routes;
       `tests/rest.hurl` runs in `just test` (`just rest`). See `docs/rest-bindings.md`.
-- [x] **M13: app backends.** bifrost 0.7.0 (pinned by commit): `Op.auth`,
+- [x] **M13: app backends.** bifrost 0.7.0 (tag v0.7.0): `Op.auth`,
       `Op.request_context` / `Op.presence` (`loaded.caller`, `loaded.request`),
       `Query.mine` / `Query.find_mine`, `Effect.issue_credential` /
       `revoke_credentials` / `notify` / `notify_all`, `Op.http_body`,
       `Op.http_max_body`, CORS and the live channel from `GALDR_*` variables.
       `examples/accounts`; `just accounts-check` (in `just test`) runs it on both
       transports. See `docs/rest-bindings.md` section 8.
-- [ ] **M14: next.** Candidates: move the bifrost pin to a tag once bifrost tags it; free-form JSON fields; more than
+- [ ] **M14: next.** Candidates: free-form JSON fields; more than
       one call per outside service; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 
