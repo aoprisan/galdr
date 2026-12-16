@@ -60,9 +60,12 @@ approvals-check port:
     echo "approvals-check: gate, approve, reject and retries ok"
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
+# The reference app's cost budget is 30 units per caller per hour, and 03-cost spends all of
+# it, so the suite needs a fresh server: refuse a port that already answers.
 serve-and-hurl port +files:
+    ! curl -s -o /dev/null --noproxy '*' --max-time 1 http://127.0.0.1:{{port}}/ || { echo "port {{port}} already answers; the suite needs a fresh server (03-cost spends the whole budget)" >&2; exit 1; }
     db=$(mktemp -d)/app.sqlite; \
-      PORT={{port}} GALDR_DB="$db" AGENT_CONTRACT_AUTO_APPROVE=1 ${GALDR_BIN:-./invoicing} & pid=$!; \
+      PORT={{port}} GALDR_DB="$db" GALDR_COST_BUDGET=30 AGENT_CONTRACT_AUTO_APPROVE=1 ${GALDR_BIN:-./invoicing} & pid=$!; \
       trap 'kill $pid 2>/dev/null; rm -rf "$(dirname "$db")"' EXIT; \
       for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' http://127.0.0.1:{{port}}/_agent/ops && break; sleep 0.1; done; \
       hurl --test --noproxy '*' --variable base=http://127.0.0.1:{{port}} --variable run_id=$(date +%s%N) {{files}}
@@ -154,13 +157,13 @@ dev port="8080":
         touch -r $bin "$stamp"
         [ -n "$pid" ] && kill $pid 2>/dev/null && wait $pid 2>/dev/null
         echo "galdr dev: (re)starting on :{{port}}"
-        PORT={{port}} GALDR_DB=dev.sqlite AGENT_CONTRACT_AUTO_APPROVE=1 $bin & pid=$!
+        PORT={{port}} GALDR_DB=dev.sqlite GALDR_COST_BUDGET=30 AGENT_CONTRACT_AUTO_APPROVE=1 $bin & pid=$!
       fi
       sleep 0.5
     done
 
 example:
-    roc examples/invoicing/main.roc
+    GALDR_COST_BUDGET=30 roc examples/invoicing/main.roc
 
 # Regenerate host/src/roc_platform_abi.zig after changing the platform header.
 # ROC_SRC: a roc-lang/roc checkout at the commit named in .roc-version.
