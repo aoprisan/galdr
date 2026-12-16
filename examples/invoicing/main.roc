@@ -1,9 +1,10 @@
-app [ops] { pf: platform "../../platform/main.roc" }
+app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 ## The agent-contract reference app (agents-web-framework `reference-app/invoicing.md`):
 ## customers and draft invoices, issued with a sequential number.
 
 import pf.Op
+import pf.Source
 import pf.Query
 import pf.Effect
 import pf.Id
@@ -484,3 +485,6 @@ expect {
 expect Op.load(op_named("invoice.send"), "{\"invoice_id\":\"inv_1\",\"to\":\"ab\"}").contains("\"path\":\"/to\"")
 expect Op.descriptor(op_named("invoice.send")).contains("\"to\":{\"type\":\"string\",\"minLength\":3,\"maxLength\":200}")
 expect Op.descriptor(op_named("invoice.create")).contains("\"lines\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":100,")
+
+sources : List(Source)
+sources = []

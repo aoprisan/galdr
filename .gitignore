@@ -4,6 +4,7 @@ vendor/
 /invoicing
 /refunds
 /accounts
+/quotes
 host/.zig-cache/
 host/zig-out/
 *.sqlite

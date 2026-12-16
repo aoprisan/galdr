@@ -9,6 +9,7 @@
 const std = @import("std");
 const host = @import("bifrost_host");
 const outside = @import("outside.zig");
+pub const sources = @import("sources.zig");
 
 /// The outside services ops reach through `Effect.external` (`outside.zig`).
 pub const externals = outside.externals;
@@ -52,6 +53,13 @@ pub const OpInfo = struct {
     auth: host.Auth = .none,
     /// What `loaded.request` carries (`Op.context`).
     context: host.Context = .{},
+    /// The op runs on the live channel only (`Op.live_command`, `Op.live_connect`):
+    /// hidden from `/op`, MCP and discovery.
+    live: ?Live = null,
+    /// Which calls keep a trace (`Op.trace`); null: `GALDR_TRACE`.
+    trace: ?host.TraceMode = null,
+
+    pub const Live = struct { command: []const u8, connect: bool };
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -77,9 +85,11 @@ pub const App = struct {
     /// `[descriptor...]`, served at `/_agent/ops`.
     ops_index: []const u8,
     descriptors: []const host.Descriptor,
+    /// The app's sources (`Source.define`), run by `sources.install`.
+    sources: []const sources.Info = &.{},
 };
 
-pub const DescribeError = error{ InvalidDescribe, TooManyOps, OutOfMemory };
+pub const DescribeError = error{ InvalidDescribe, TooManyOps, TooManySources, OutOfMemory };
 
 /// Parse `roc_describe` JSON. `gpa` owns the result for the process lifetime.
 pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App {
@@ -145,6 +155,9 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     }
 
     if (root.object.get("http")) |h| problems = try bindRoutes(gpa, ops, h, problems);
+    const srcs = try sources.parse(gpa, root);
+    const src_problems = try sources.problems(gpa, srcs);
+    if (src_problems.len > 0) problems = try std.mem.concat(gpa, []const u8, &.{ problems, src_problems });
     if (root.object.get("context")) |list| {
         if (list != .array) return error.InvalidDescribe;
         for (list.array.items) |cv| {
@@ -158,6 +171,27 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         }
     }
 
+    if (root.object.get("live")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |lv| {
+            const name = try str(lv, "op");
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.live = .{ .command = try str(lv, "command"), .connect = if (lv.object.get("connect")) |b| b == .bool and b.bool else false };
+            };
+        }
+    }
+
+    if (root.object.get("trace")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |tv| {
+            const name = try str(tv, "op");
+            const mode = std.meta.stringToEnum(host.TraceMode, try str(tv, "mode")) orelse return error.InvalidDescribe;
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.trace = mode;
+            };
+        }
+    }
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -166,14 +200,18 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         no_auto = out;
     }
 
+    // Live-channel ops are not in the published contract.
+    var public: std.ArrayList(host.Descriptor) = .empty;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     aw.writer.writeAll("[") catch return error.OutOfMemory;
-    for (ops, 0..) |op, i| {
-        if (i > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
+    for (ops, descs) |op, desc| {
+        if (op.live != null) continue;
+        if (public.items.len > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
+        try public.append(gpa, desc);
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = descs };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs };
 }
 
 /// Parse the `http` list of `roc_describe` (`Op.http`) into the ops' bindings, and
@@ -336,7 +374,7 @@ fn arr(v: std.json.Value, key: []const u8) DescribeError![]const std.json.Value 
     return if (f == .array) f.array.items else error.InvalidDescribe;
 }
 
-var route_table: [max_ops]host.Route = undefined;
+var route_table: [max_ops + 1]host.Route = undefined;
 
 /// Install the op table and runtime, and return one route per op. Call once before
 /// serving (not thread-safe); the routes read the installed table.
@@ -353,8 +391,13 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .http = op.http,
         .auth = op.auth,
         .context = op.context,
+        .live = op.live != null,
+        .trace = op.trace,
     };
-    return route_table[0..app.ops.len];
+    if (app.sources.len == 0) return route_table[0..app.ops.len];
+    // `/_agent/sources/{name}`: a REST-only route (hidden from `/op` and MCP).
+    route_table[app.ops.len] = sources.route();
+    return route_table[0 .. app.ops.len + 1];
 }
 
 fn routeFor(comptime i: usize) *const fn (*const host.Call) host.Outcome {
@@ -388,7 +431,7 @@ fn callOp(op: *const OpInfo, c: *const host.Call) host.Outcome {
     };
 }
 
-const RunError = error{ OutOfMemory, StoreFailed };
+pub const RunError = error{ OutOfMemory, StoreFailed };
 
 fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     const arena = c.arena;
@@ -414,43 +457,7 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     var aw: std.Io.Writer.Allocating = .init(arena);
     const w = &aw.writer;
     w.writeByte('{') catch return error.OutOfMemory;
-    for (queries.array.items) |q| {
-        const kind = strField(q, "kind") orelse return .{ .err = internal("query without kind", false) };
-        const key = strField(q, "key") orelse return .{ .err = internal("query without key", false) };
-        const table = strField(q, "table") orelse return .{ .err = internal("query without table", false) };
-        writeJsonStr(w, key) catch return error.OutOfMemory;
-        w.writeByte(':') catch return error.OutOfMemory;
-        if (std.mem.eql(u8, kind, "by_id") or std.mem.eql(u8, kind, "by_caller")) {
-            const id = if (kind.len == "by_caller".len) split.caller else strField(q, "id") orelse return .{ .err = internal("by_id query without id", false) };
-            if (if (id.len == 0) null else try c.tx.get(table, id)) |body| {
-                w.print("{{\"Ok\":{s}}}", .{body}) catch return error.OutOfMemory;
-            } else {
-                w.writeAll("{\"Err\":\"NotFound\"}") catch return error.OutOfMemory;
-            }
-        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all") or std.mem.eql(u8, kind, "find_caller")) {
-            const all = std.mem.eql(u8, kind, "all");
-            const mine = std.mem.eql(u8, kind, "find_caller");
-            const name = if (all) "" else strField(q, "field") orelse return .{ .err = internal("find query without field", false) };
-            const value = if (all) "" else if (mine) split.caller else strField(q, "value") orelse return .{ .err = internal("find query without value", false) };
-            w.writeByte('[') catch return error.OutOfMemory;
-            var n: usize = 0;
-            const rows = if (mine and value.len == 0) &.{} else try c.tx.list(table, find_limit);
-            for (rows) |body| {
-                if (!all) {
-                    const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
-                    const got = strField(row, name) orelse continue;
-                    if (!std.mem.eql(u8, got, value)) continue;
-                }
-                if (n > 0) w.writeByte(',') catch return error.OutOfMemory;
-                w.writeAll(body) catch return error.OutOfMemory;
-                n += 1;
-            }
-            w.writeByte(']') catch return error.OutOfMemory;
-        } else {
-            return .{ .err = internal("unknown query kind", false) };
-        }
-        w.writeByte(',') catch return error.OutOfMemory;
-    }
+    if (try writeQueries(w, arena, c.tx, queries.array.items, split.caller)) |p| return .{ .err = p };
     w.writeAll("\"idempotency_key\":") catch return error.OutOfMemory;
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
@@ -543,8 +550,27 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             try c.tx.notify(if (to.len == 0) null else to, message);
             continue;
         }
+        if (std.mem.eql(u8, kind, "subscribe")) {
+            try c.tx.subscribe(strField(e, "topic").?);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "unsubscribe")) {
+            _ = c.tx.unsubscribe(strField(e, "topic").?);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "reply")) {
+            c.tx.reply(try std.json.Stringify.valueAlloc(arena, field(e, "message").?, .{}));
+            continue;
+        }
         if (std.mem.eql(u8, kind, "revoke")) {
             try c.tx.revokeCredentials(strField(e, "subject").?);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "publish")) {
+            const topic = strField(e, "topic").?;
+            const key = strField(e, "key").?;
+            const message = try std.json.Stringify.valueAlloc(arena, field(e, "message").?, .{});
+            try c.tx.publish(if (topic.len == 0) null else topic, if (key.len == 0) null else key, message);
             continue;
         }
         const table = strField(e, "table") orelse return .{ .err = internal("write effect without table", false) };
@@ -593,6 +619,56 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     return .{ .ok = .{ .data = try std.json.Stringify.valueAlloc(arena, data, .{}), .next_cursor = next_cursor } };
 }
 
+/// Run `queries` (from `roc_load` or `roc_ingest_load`) on `tx` and write each result
+/// as a `"key":value,` member of `loaded` (the caller writes the braces). `caller` is
+/// the subject `mine` queries use ("" for none). A malformed query is a Problem.
+pub fn writeQueries(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, queries: []const std.json.Value, caller: []const u8) RunError!?host.Problem {
+    for (queries) |q| {
+        const kind = strField(q, "kind") orelse return internal("query without kind", false);
+        const key = strField(q, "key") orelse return internal("query without key", false);
+        writeJsonStr(w, key) catch return error.OutOfMemory;
+        w.writeByte(':') catch return error.OutOfMemory;
+        if (std.mem.eql(u8, kind, "topics")) {
+            // The live-channel connection's topics (empty outside a live-channel op).
+            const topics = try tx.topics();
+            w.print("{f},", .{std.json.fmt(topics, .{})}) catch return error.OutOfMemory;
+            continue;
+        }
+        const table = strField(q, "table") orelse return internal("query without table", false);
+        if (std.mem.eql(u8, kind, "by_id") or std.mem.eql(u8, kind, "by_caller")) {
+            const id = if (kind.len == "by_caller".len) caller else strField(q, "id") orelse return internal("by_id query without id", false);
+            if (if (id.len == 0) null else try tx.get(table, id)) |body| {
+                w.print("{{\"Ok\":{s}}}", .{body}) catch return error.OutOfMemory;
+            } else {
+                w.writeAll("{\"Err\":\"NotFound\"}") catch return error.OutOfMemory;
+            }
+        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all") or std.mem.eql(u8, kind, "find_caller")) {
+            const all = std.mem.eql(u8, kind, "all");
+            const mine = std.mem.eql(u8, kind, "find_caller");
+            const name = if (all) "" else strField(q, "field") orelse return internal("find query without field", false);
+            const value = if (all) "" else if (mine) caller else strField(q, "value") orelse return internal("find query without value", false);
+            w.writeByte('[') catch return error.OutOfMemory;
+            var n: usize = 0;
+            const rows = if (mine and value.len == 0) &.{} else try tx.list(table, find_limit);
+            for (rows) |body| {
+                if (!all) {
+                    const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
+                    const got = strField(row, name) orelse continue;
+                    if (!std.mem.eql(u8, got, value)) continue;
+                }
+                if (n > 0) w.writeByte(',') catch return error.OutOfMemory;
+                w.writeAll(body) catch return error.OutOfMemory;
+                n += 1;
+            }
+            w.writeByte(']') catch return error.OutOfMemory;
+        } else {
+            return internal("unknown query kind", false);
+        }
+        w.writeByte(',') catch return error.OutOfMemory;
+    }
+    return null;
+}
+
 const Decided = struct { output: std.json.Value, effects: std.json.Value };
 
 /// One `roc_decide` with `loaded`: the decision once its effects' classes are checked,
@@ -607,6 +683,23 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
     if (effects != .array) return .{ .outcome = .{ .err = internal("decision effects is not a list", false) } };
     for (effects.array.items) |e| {
         const kind = strField(e, "kind") orelse return .{ .outcome = .{ .err = internal("effect without kind", false) } };
+        if (isLiveEffect(kind)) {
+            if (op.live == null) {
+                var p = internal("a live-channel effect returned by an op off the live channel", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; subscribe, unsubscribe and reply are for live-channel ops (Op.live_command, Op.live_connect) (rule live-effects)", .{ op.name, kind });
+                return .{ .outcome = .{ .err = p } };
+            }
+            if (std.mem.eql(u8, kind, "reply") and field(e, "message") == null or !std.mem.eql(u8, kind, "reply") and strField(e, "topic") == null)
+                return .{ .outcome = .{ .err = internal("live effect without topic or message", false) } };
+            continue;
+        }
+        if (isSourceEffect(kind)) {
+            var p = internal("a source effect returned by an op", false);
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; put, remove and send are for sources (rule source-effects): use insert, update and delete in ops", .{ op.name, kind });
+            return .{ .outcome = .{ .err = p } };
+        }
+        if (std.mem.eql(u8, kind, "publish") and (strField(e, "topic") == null or strField(e, "key") == null or field(e, "message") == null))
+            return .{ .outcome = .{ .err = internal("publish effect without topic, key or message", false) } };
         const class = classOf(kind) orelse return .{ .outcome = .{ .err = internal("unknown effect kind", false) } };
         if (!op.classes.contains(class)) {
             var p = internal("an effect's class is not in the op's declared effects", false);
@@ -672,9 +765,19 @@ fn missingRecord(arena: std.mem.Allocator, op: *const OpInfo, verb: []const u8, 
     return p;
 }
 
+/// Effects only a live-channel op may return (rule live-effects).
+pub fn isLiveEffect(kind: []const u8) bool {
+    return std.mem.eql(u8, kind, "subscribe") or std.mem.eql(u8, kind, "unsubscribe") or std.mem.eql(u8, kind, "reply");
+}
+
+/// Effects only a source may return (rule source-effects).
+pub fn isSourceEffect(kind: []const u8) bool {
+    return std.mem.eql(u8, kind, "put") or std.mem.eql(u8, kind, "remove") or std.mem.eql(u8, kind, "send");
+}
+
 fn classOf(kind: []const u8) ?Class {
     if (std.mem.eql(u8, kind, "insert") or std.mem.eql(u8, kind, "update") or std.mem.eql(u8, kind, "delete")) return .write;
-    if (std.mem.eql(u8, kind, "notify") or std.mem.eql(u8, kind, "revoke") or std.mem.eql(u8, kind, "credential")) return .write;
+    if (std.mem.eql(u8, kind, "notify") or std.mem.eql(u8, kind, "revoke") or std.mem.eql(u8, kind, "credential") or std.mem.eql(u8, kind, "publish")) return .write;
     if (std.mem.eql(u8, kind, "external")) return .external;
     if (std.mem.eql(u8, kind, "money")) return .money;
     return null;
@@ -744,30 +847,30 @@ fn writeClasses(set: std.EnumSet(Class), w: *std.Io.Writer) std.Io.Writer.Error!
     try w.writeByte(']');
 }
 
-const Reply = struct { ok: bool, value: std.json.Value };
+pub const Reply = struct { ok: bool, value: std.json.Value };
 
-fn parseReply(arena: std.mem.Allocator, json: []const u8) ?Reply {
+pub fn parseReply(arena: std.mem.Allocator, json: []const u8) ?Reply {
     const v = std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{}) catch return null;
     const ok = field(v, "ok") orelse return null;
     if (ok != .bool) return null;
     return .{ .ok = ok.bool, .value = v };
 }
 
-fn field(v: std.json.Value, key: []const u8) ?std.json.Value {
+pub fn field(v: std.json.Value, key: []const u8) ?std.json.Value {
     if (v != .object) return null;
     return v.object.get(key);
 }
 
-fn strField(v: std.json.Value, key: []const u8) ?[]const u8 {
+pub fn strField(v: std.json.Value, key: []const u8) ?[]const u8 {
     const f = field(v, key) orelse return null;
     return if (f == .string) f.string else null;
 }
 
-fn writeJsonStr(w: *std.Io.Writer, s: []const u8) !void {
+pub fn writeJsonStr(w: *std.Io.Writer, s: []const u8) !void {
     try std.json.Stringify.value(s, .{}, w);
 }
 
-fn internal(title: []const u8, retryable: bool) host.Problem {
+pub fn internal(title: []const u8, retryable: bool) host.Problem {
     var p = host.Problem.framework(500, "internal", title);
     p.retryable = retryable;
     return p;
@@ -822,12 +925,12 @@ var g_fixed_now: ?[]const u8 = null;
 
 /// `now` for `loaded`: the call's clock reading from bifrost_host (`Call.now_ns`), which
 /// a trace records and replay hands back, so `decide` sees the same time on replay.
-fn nowRfc3339(arena: std.mem.Allocator, now_ns: i64) ![]const u8 {
+pub fn nowRfc3339(arena: std.mem.Allocator, now_ns: i64) ![]const u8 {
     if (g_fixed_now) |t| return t;
     return rfc3339(arena, now_ns);
 }
 
-fn rfc3339(arena: std.mem.Allocator, ns: i96) ![]const u8 {
+pub fn rfc3339(arena: std.mem.Allocator, ns: i96) ![]const u8 {
     const es: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@divFloor(ns, std.time.ns_per_s)) };
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();

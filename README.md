@@ -42,6 +42,10 @@ and `Op.job` runs an op in the background (`invoicing jobs`).
 `Op.http` also serves an op as a plain REST route (`GET /invoices/{invoice_id}`,
 `POST /invoices` with 201 and `Location`, problem+json errors) for clients that are not
 agents, through the same pipeline (`docs/rest-bindings.md`, `just rest`).
+Sources (`Source.define`) relay a live outside system without hosted effects: a host
+adapter (`tcp-frames`, `websocket-json`, `http-poll`, `mqtt`, `fake-ticks`) does the
+I/O and Roc decides what each event writes, publishes or sends; live-channel ops
+subscribe clients to topics (`docs/feeds.md`, `examples/quotes`, `just quotes-check`).
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.

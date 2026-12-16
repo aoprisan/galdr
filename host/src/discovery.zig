@@ -10,7 +10,12 @@ const Value = std.json.Value;
 const Error = error{OutOfMemory};
 
 /// The documents bifrost_host serves, for `app` described by `info`. `gpa` owns them.
-pub fn build(gpa: std.mem.Allocator, app: galdr.App, info: host.Info) Error!host.Docs {
+pub fn build(gpa: std.mem.Allocator, app_in: galdr.App, info: host.Info) Error!host.Docs {
+    // Live-channel ops (`Op.live_command`, `Op.live_connect`) are not published.
+    var public: std.ArrayList(galdr.OpInfo) = .empty;
+    for (app_in.ops) |op| if (op.live == null) try public.append(gpa, op);
+    var app = app_in;
+    app.ops = public.items;
     return .{
         .info = info,
         .ops_index = app.ops_index,

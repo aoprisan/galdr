@@ -745,3 +745,10 @@ expect {
 		Err(_) => Bool.False
 	}
 }
+
+# An op's output may be a list: the answer is then a bare JSON array.
+expect {
+	f : I64, {} -> Try({ output : List({ symbol : Str, last : Dec }), effects : List(Str) }, [Nope])
+	f = |_, _| Err(Nope)
+	Codec.schema_of_output(f) == Ok("{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"last\":{\"type\":\"number\"},\"symbol\":{\"type\":\"string\"}},\"required\":[\"last\",\"symbol\"]}}")
+}

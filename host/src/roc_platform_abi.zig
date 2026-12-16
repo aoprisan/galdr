@@ -965,3 +965,9 @@ pub extern fn roc_load(arg0: RocStr, arg1: RocStr) callconv(.c) RocStr;
 /// Entrypoint: decide_for_host
 pub extern fn roc_decide(arg0: RocStr, arg1: RocStr, arg2: RocStr) callconv(.c) RocStr;
 
+
+/// Entrypoint: ingest_load_for_host
+pub extern fn roc_ingest_load(arg0: RocStr, arg1: RocStr) callconv(.c) RocStr;
+
+/// Entrypoint: ingest_for_host
+pub extern fn roc_ingest(arg0: RocStr, arg1: RocStr, arg2: RocStr) callconv(.c) RocStr;
