@@ -7,6 +7,9 @@
 //! app.sqlite). `invoicing --describe` prints the descriptors. `invoicing --check-host`
 //! runs each op's load and decide once through the real Roc entrypoints on an
 //! in-memory store and fails on a leak, checking argument ownership across the ABI.
+//! `invoicing replay <record.json>...` re-runs recorded calls (`GET
+//! /_agent/trace/{id}/replay`) through the current Roc code and reports any decision
+//! that changed.
 const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("roc_platform_abi.zig");
@@ -42,8 +45,14 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
     const arg: []const u8 = if (argc > 1) std.mem.span(argv[1]) else "";
     if (std.mem.eql(u8, arg, "--check-host")) return checkHost();
     if (std.mem.eql(u8, arg, "--describe")) return printDescribe();
+    if (std.mem.eql(u8, arg, "replay")) {
+        const files = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 2)) catch return 1;
+        defer std.heap.smp_allocator.free(files);
+        for (files, 2..) |*f, i| f.* = std.mem.span(argv[i]);
+        return replayFiles(files);
+    }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -86,7 +95,6 @@ fn serve() c_int {
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    galdr.setIo(io);
 
     // Descriptors and routes live for the whole process.
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -140,6 +148,58 @@ fn serve() c_int {
     return 0;
 }
 
+/// `replay <file>...`: each file is a replay record. Prints `same <file>` or
+/// `diverged <file>` with both decisions; exits 1 when any diverged or failed. Runs on a
+/// simulated `Io`, with AGENT_CONTRACT_AUTO_APPROVE as when serving (a record made under
+/// it needs it to replay the same way).
+fn replayFiles(files: []const []const u8) c_int {
+    const gpa = std.heap.smp_allocator;
+    var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
+    var roc_host: abi.RocHost = undefined;
+    useRocEnv(&env, &roc_host);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const out = std.Io.File.stdout();
+
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    if (files.len == 0) {
+        std.log.err("usage: replay <record.json>... (records come from GET /_agent/trace/{{id}}/replay)", .{});
+        return 2;
+    }
+    const json = describe(arena, &roc_host) catch return 1;
+    const described = galdr.parseDescribe(arena, json) catch return 1;
+    const options: galdr.Options = .{ .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null };
+
+    var failed = false;
+    for (files) |path| {
+        const record = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20)) catch |e| {
+            std.log.err("{s}: cannot read ({s})", .{ path, @errorName(e) });
+            failed = true;
+            continue;
+        };
+        var sim: bifrost_host.Sim = .init(0);
+        const r = galdr.replay(sim.io(), described, roc_runtime, options, arena, record) catch |e| {
+            const why = switch (e) {
+                error.BadTrace => "not a replay record; fetch it from GET /_agent/trace/{id}/replay",
+                error.NotReplayable => "this call did not run its handler (a commit, an idempotent replay or a refusal)",
+                error.UnknownOp => "the app no longer has this operation",
+                else => @errorName(e),
+            };
+            std.log.err("{s}: {s}", .{ path, why });
+            failed = true;
+            continue;
+        };
+        const line = if (r.same)
+            std.fmt.allocPrint(arena, "same {s}\n", .{path})
+        else
+            std.fmt.allocPrint(arena, "diverged {s}\n  recorded: {s}\n  replayed: {s}\n", .{ path, r.recorded, r.replayed });
+        out.writeStreamingAll(io, line catch return 1) catch return 1;
+        if (!r.same) failed = true;
+    }
+    return if (failed) 1 else 0;
+}
+
 fn printDescribe() c_int {
     var env: abi.RocEnv = .{ .allocator = std.heap.smp_allocator, .roc_io = abi.RocIo.default() };
     var roc_host: abi.RocHost = undefined;
@@ -162,7 +222,6 @@ fn checkHost() c_int {
     var roc_host: abi.RocHost = undefined;
     useRocEnv(&env, &roc_host);
     const io = std.Io.Threaded.global_single_threaded.io();
-    galdr.setIo(io);
 
     const status: c_int = run: {
         var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
