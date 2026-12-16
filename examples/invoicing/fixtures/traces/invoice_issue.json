@@ -1,5 +1,5 @@
 {
-  "trace": "tr_95ef65df3d3c4cb5",
+  "trace": "tr_e78b3acb7416d82c",
   "op": "invoice.issue",
   "mode": "live",
   "input": {
@@ -7,7 +7,7 @@
   },
   "idempotency_key": "fx-issue",
   "id_seed": "fx-issue",
-  "now_ns": 1797415352878608174,
+  "now_ns": 1797420819254740779,
   "replayable": true,
   "reads": [
     {
@@ -16,7 +16,7 @@
       "id": "inv_c0c3de02abf17fd6",
       "version": 2,
       "record": {
-        "created_at": "2026-12-16T10:02:32Z",
+        "created_at": "2026-12-16T11:33:38Z",
         "currency": "EUR",
         "customer_id": "cus_7a5cf9830b03be84",
         "invoice_id": "inv_c0c3de02abf17fd6",
@@ -40,7 +40,7 @@
       "id": "inv_c0c3de02abf17fd6",
       "version": 2,
       "record": {
-        "created_at": "2026-12-16T10:02:32Z",
+        "created_at": "2026-12-16T11:33:38Z",
         "currency": "EUR",
         "customer_id": "cus_7a5cf9830b03be84",
         "invoice_id": "inv_c0c3de02abf17fd6",
@@ -64,7 +64,7 @@
       "id": "inv_c0c3de02abf17fd6",
       "version": 2,
       "record": {
-        "created_at": "2026-12-16T10:02:32Z",
+        "created_at": "2026-12-16T11:33:38Z",
         "currency": "EUR",
         "customer_id": "cus_7a5cf9830b03be84",
         "invoice_id": "inv_c0c3de02abf17fd6",
@@ -99,6 +99,6 @@
       "summary": "update invoice inv_c0c3de02abf17fd6"
     }
   ],
-  "started_at": "2026-12-16T10:02:32Z",
+  "started_at": "2026-12-16T11:33:39Z",
   "duration_ms": 0
 }

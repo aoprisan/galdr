@@ -1,5 +1,5 @@
 {
-  "trace": "tr_64bd65e0c76666a0",
+  "trace": "tr_c4e3379ed0f4a74e",
   "op": "customer.create",
   "mode": "live",
   "input": {
@@ -9,7 +9,7 @@
   },
   "idempotency_key": "fx-cus",
   "id_seed": "fx-cus",
-  "now_ns": 1797415351570339419,
+  "now_ns": 1797420817790254154,
   "replayable": true,
   "reads": [
     {
@@ -40,6 +40,6 @@
       "summary": "insert customer cus_7a5cf9830b03be84"
     }
   ],
-  "started_at": "2026-12-16T10:02:31Z",
+  "started_at": "2026-12-16T11:33:37Z",
   "duration_ms": 0
 }

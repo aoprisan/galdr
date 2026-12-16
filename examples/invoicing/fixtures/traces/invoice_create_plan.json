@@ -1,5 +1,5 @@
 {
-  "trace": "tr_642d62f7ba3a6cd1",
+  "trace": "tr_e57e4d261df9d736",
   "op": "invoice.create",
   "mode": "plan",
   "input": {
@@ -13,7 +13,7 @@
   },
   "idempotency_key": "fx-inv-plan",
   "id_seed": "fx-inv-plan",
-  "now_ns": 1797415352212055670,
+  "now_ns": 1797420818463684293,
   "replayable": true,
   "reads": [
     {
@@ -45,6 +45,6 @@
     }
   },
   "effects": [],
-  "started_at": "2026-12-16T10:02:32Z",
+  "started_at": "2026-12-16T11:33:38Z",
   "duration_ms": 0
 }

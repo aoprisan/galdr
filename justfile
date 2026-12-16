@@ -136,8 +136,14 @@ record-fixtures port="18099":
     call invoice_list invoice.list - '{"customer_id":"'"$cus"'","limit":1}' >/dev/null
     # A job op decides synchronously in plan mode; a live call only queues the job.
     call invoice_totals_plan 'invoice.totals?mode=plan' - '{"customer_id":"'"$cus"'"}' >/dev/null
+    call invoice_export invoice.export - '{"invoice_id":"'"$inv"'"}' >/dev/null
+    call invoice_send_not_issued invoice.send fx-send-draft '{"invoice_id":"'"$inv"'","to":"billing@example.com"}' >/dev/null
     call invoice_issue invoice.issue fx-issue '{"invoice_id":"'"$inv"'"}' >/dev/null
     call invoice_issue_already_issued invoice.issue fx-issue-2 '{"invoice_id":"'"$inv"'"}' >/dev/null
+    # External calls: a plan answers the planned response; a live call records the
+    # service's response, which replay hands back to the second decide.
+    call invoice_send_plan 'invoice.send?mode=plan' fx-send-plan '{"invoice_id":"'"$inv"'","to":"billing@example.com"}' >/dev/null
+    call invoice_send invoice.send fx-send '{"invoice_id":"'"$inv"'","to":"billing@example.com"}' >/dev/null
     ls "$out"
 
 # Dev loop: rebuild on every save (dev backend) and restart the server on each new

@@ -1,0 +1,47 @@
+{
+  "trace": "tr_08e53d6026fc717e",
+  "op": "invoice.send",
+  "mode": "live",
+  "input": {
+    "invoice_id": "inv_c0c3de02abf17fd6",
+    "to": "billing@example.com"
+  },
+  "idempotency_key": "fx-send-draft",
+  "id_seed": "fx-send-draft",
+  "now_ns": 1797420819132200892,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 2,
+      "record": {
+        "created_at": "2026-12-16T11:33:38Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "draft",
+        "total_cents": 154500
+      }
+    }
+  ],
+  "decision": {
+    "status": 422,
+    "ok": false,
+    "code": "not_issued"
+  },
+  "effects": [],
+  "started_at": "2026-12-16T11:33:39Z",
+  "duration_ms": 0
+}

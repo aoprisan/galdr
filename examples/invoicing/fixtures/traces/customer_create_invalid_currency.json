@@ -1,5 +1,5 @@
 {
-  "trace": "tr_2ba45c30d40289b5",
+  "trace": "tr_e42d2b8e9be49c91",
   "op": "customer.create",
   "mode": "live",
   "input": {
@@ -8,7 +8,7 @@
   },
   "idempotency_key": "fx-cus-3",
   "id_seed": "fx-cus-3",
-  "now_ns": 1797415351834278138,
+  "now_ns": 1797420818104249205,
   "replayable": true,
   "reads": [],
   "decision": {
@@ -17,6 +17,6 @@
     "code": "invalid_input"
   },
   "effects": [],
-  "started_at": "2026-12-16T10:02:31Z",
+  "started_at": "2026-12-16T11:33:38Z",
   "duration_ms": 0
 }
