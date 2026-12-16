@@ -37,6 +37,7 @@ describe_for_host = |{}|
 			("galdr", JsonText.str("0.2.0")),
 			("agent_contract", JsonText.str("0.2")),
 			("ops", JsonText.array(ops.map(Op.descriptor))),
+			("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
 			("problems", JsonText.array(Op.check(ops).map(JsonText.str))),
 		],
 	)
