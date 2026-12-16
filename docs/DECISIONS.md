@@ -2,6 +2,30 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M11, `Money` effects. Money moves through an outside service, so it uses
+  the External machinery: bifrost's new `Tx.money` (aoprisan/bifrost#17, version 0.5.0)
+  is `Tx.external` with the call listed as a `money` effect in plans and traces and
+  marked `"money": true` in records. `Effect.money(amount_cents, currency, to)` keeps
+  its shape (no service name in Roc): the host sends every Money effect to one service,
+  `payments.transfer`, with `{amount_cents, currency, to}`, and the second decide gets
+  `loaded.external.payments_transfer` (`{payment_id}`), as External responses arrive.
+  The op declares `Money`, so bifrost's gate holds a live call for a human (or
+  auto-approve) before anything moves; plan mode moves nothing (`pay_planned`).
+  `payments.transfer` is a fake in `host/src/outside.zig` (`pay_` + 16 hex digits of
+  Wyhash(key)). The host rejects a Money effect without a positive `amount_cents`, a
+  `currency` and a `to`; the 501 for Money is gone.
+- 2026-12-16: The Money example is a second app, `examples/refunds` (`invoice.record`,
+  `invoice.get`, `invoice.refund`), not an op in `examples/invoicing`: the contract
+  suite counts the reference app's ops (02-discovery and 02-mcp expect exactly ten),
+  so the reference app stays the contract's. `just refunds-check` (part of `just
+  test`) runs it end to end without auto-approve: plan, gate, approval through
+  `refunds approvals`, one payment, the trace's money effect, and replay. A second
+  refund of a refunded invoice answers `already_refunded` before the gate: bifrost
+  decides in plan mode first, and a domain error needs no approval.
+- 2026-12-16: galdr pins bifrost by the merge commit of aoprisan/bifrost#17 (`1ef9291`,
+  package 0.5.0) until the `v0.5.0` tag exists: this session's git proxy does not
+  push tags. The package hash is the tag's, so moving the pin to the tag changes only
+  the URL.
 - 2026-12-16: M10, checks in the published input schemas. A `Check` now carries its JSON
   Schema keywords next to its outcome, and `Op.define` finds them by running the op's
   `checks` on a sample input: Codec's schema mode already builds a value as it walks
