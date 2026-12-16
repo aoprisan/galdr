@@ -4,7 +4,8 @@
 //! `galdr.zig` adapts the Roc ops to its routes.
 //!
 //! `invoicing` serves the app over HTTP (PORT, default 8080; GALDR_DB, default
-//! app.sqlite). `invoicing --describe` prints the descriptors. `invoicing --check-host`
+//! app.sqlite; GALDR_COST_BUDGET, cost units per caller per hour, default unlimited).
+//! `invoicing --describe` prints the descriptors. `invoicing --check-host`
 //! runs each op's load and decide once through the real Roc entrypoints on an
 //! in-memory store and fails on a leak, checking argument ownership across the ABI.
 //! `invoicing replay <record.json>...` re-runs recorded calls (`GET
@@ -137,7 +138,7 @@ fn admin(args: []const []const u8) c_int {
     const described = describedApp(arena, &roc_host) orelse return 1;
     var store = openStore(arena) orelse return 1;
     defer store.close();
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store };
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals };
     const out = std.Io.File.stdout();
     const usage =
         \\usage: approvals [list [--all] | approve ID [REASON] | reject ID [REASON]]
@@ -231,12 +232,23 @@ fn serve() c_int {
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
         .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0" },
     };
+    // GALDR_COST_BUDGET: cost units each caller (peer IP) may spend per hour; unset is
+    // unlimited (the envelope still reports each call's `cost.units`).
+    const budget: ?bifrost_host.CostBudget = if (getenv("GALDR_COST_BUDGET")) |text| .{
+        .units = std.fmt.parseInt(u32, text, 10) catch {
+            std.log.err("galdr: GALDR_COST_BUDGET must be a whole number of cost units, got \"{s}\"", .{text});
+            return 2;
+        },
+    } else null;
     if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
     const app: bifrost_host.App = .{
         .io = io,
         .routes = galdr.install(described, roc_runtime),
         .store = &store,
         .auto_approve = options.auto_approve,
+        .auto_approve_except = described.no_auto_approve,
+        .cost_budget = budget,
+        .externals = galdr.externals,
         .docs = discovery.build(arena, described, options.info) catch {
             std.log.err("galdr: out of memory building the discovery documents", .{});
             return 1;
@@ -331,7 +343,7 @@ fn checkHost() c_int {
         const described = galdr.parseDescribe(arena, json) catch break :run 1;
         var store = bifrost_host.Store.open(":memory:") catch break :run 1;
         defer store.close();
-        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true };
+        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true, .externals = galdr.externals };
         var failed = false;
         for (described.ops) |op| {
             // Long enough that Roc heap-allocates the strings (small ones are inline).

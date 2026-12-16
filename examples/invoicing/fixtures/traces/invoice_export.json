@@ -1,0 +1,51 @@
+{
+  "trace": "tr_f4ad9c45745c1f49",
+  "op": "invoice.export",
+  "mode": "live",
+  "input": {
+    "invoice_id": "inv_c0c3de02abf17fd6"
+  },
+  "idempotency_key": null,
+  "id_seed": "810fede0f82750ea673190903c2df16f",
+  "now_ns": 1797420819021290376,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 2,
+      "record": {
+        "created_at": "2026-12-16T11:33:38Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "draft",
+        "total_cents": 154500
+      }
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "csv": {
+        "untrusted": "description,amount_cents\nConsulting,150000\nTravel,4500\n"
+      },
+      "invoice_id": "inv_c0c3de02abf17fd6"
+    }
+  },
+  "effects": [],
+  "started_at": "2026-12-16T11:33:39Z",
+  "duration_ms": 0
+}

@@ -1,5 +1,5 @@
 {
-  "trace": "tr_92e3cf03ab0816b0",
+  "trace": "tr_63baf2810172de27",
   "op": "invoice.list",
   "mode": "live",
   "input": {
@@ -7,8 +7,8 @@
     "limit": 1
   },
   "idempotency_key": null,
-  "id_seed": "60a8abfa981e82f3627c6a6168e7050b",
-  "now_ns": 1797415352619159286,
+  "id_seed": "b4cd194467531a214ef2245e7f77ff26",
+  "now_ns": 1797420818788415280,
   "replayable": true,
   "reads": [
     {
@@ -20,7 +20,7 @@
           "id": "inv_c0c3de02abf17fd6",
           "version": 2,
           "record": {
-            "created_at": "2026-12-16T10:02:32Z",
+            "created_at": "2026-12-16T11:33:38Z",
             "currency": "EUR",
             "customer_id": "cus_7a5cf9830b03be84",
             "invoice_id": "inv_c0c3de02abf17fd6",
@@ -56,6 +56,6 @@
     }
   },
   "effects": [],
-  "started_at": "2026-12-16T10:02:32Z",
+  "started_at": "2026-12-16T11:33:38Z",
   "duration_ms": 0
 }

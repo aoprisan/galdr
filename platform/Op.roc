@@ -11,6 +11,8 @@ import Check
 Op := {
 	name : Str,
 	descriptor : Str,
+	no_auto_approve : Bool,
+	gated : Bool,
 	problems : List(Str),
 	next_ops : List(Str),
 	load : Str -> Str,
@@ -72,6 +74,8 @@ Op := {
 		{
 			name: decl.name,
 			descriptor: descriptor_json,
+			no_auto_approve: Bool.False,
+			gated: effects.any(|e| e == "money" or e == "irreversible"),
 			problems,
 			next_ops: next.map(|n| n.op),
 			load: |input_json|
@@ -108,8 +112,39 @@ Op := {
 	## the job's `response` is the envelope a direct call would have returned. Plan mode
 	## still answers at once. The descriptor gets `"job": true`.
 	job : Op -> Op
-	job = |op| {
-		descriptor: "${op.descriptor.drop_suffix("}")},\"job\":true}",
+	job = |op| with_field(op, "job", "true")
+
+	## The op's cost in units per call (agent-contract 3.1): the envelope reports it, and
+	## with a budget (`GALDR_COST_BUDGET`) each caller may spend that many units per hour
+	## before 429 `budget_exceeded`. The descriptor gets `"cost": units`.
+	cost : Op, U32 -> Op
+	cost = |op, units| with_field(op, "cost", units.to_str())
+
+	## The op waits for a human even when the host auto-approves
+	## (`AGENT_CONTRACT_AUTO_APPROVE`). Only for ops with a `Money` or `Irreversible`
+	## effect: on any other op it is a contract problem.
+	no_auto_approve : Op -> Op
+	no_auto_approve = |op| {
+		descriptor: op.descriptor,
+		no_auto_approve: Bool.True,
+		gated: op.gated,
+		problems: if op.gated op.problems else op.problems.append("${op.name}: no_auto_approve needs a Money or Irreversible effect"),
+		name: op.name,
+		next_ops: op.next_ops,
+		load: op.load,
+		decide: op.decide,
+	}
+
+	## Ops that `no_auto_approve` marked (host-only; not part of the descriptor).
+	is_no_auto_approve : Op -> Bool
+	is_no_auto_approve = |op| op.no_auto_approve
+
+	## `op` with `"key": json` appended to its descriptor.
+	with_field : Op, Str, Str -> Op
+	with_field = |op, key, json| {
+		descriptor: "${op.descriptor.drop_suffix("}")},${JsonText.str(key)}:${json}}",
+		no_auto_approve: op.no_auto_approve,
+		gated: op.gated,
 		name: op.name,
 		problems: op.problems,
 		next_ops: op.next_ops,
@@ -213,6 +248,11 @@ expect Op.check([test_op("Thing", [Read], None, [])]) == ["Thing: name must be d
 
 expect Op.descriptor(Op.job(test_op("thing.sum", [Read], None, []))).ends_with(",\"idempotency\":\"none\",\"job\":true}")
 expect Op.name(Op.job(test_op("thing.sum", [Read], None, []))) == "thing.sum"
+expect Op.descriptor(Op.cost(test_op("thing.sum", [Read], None, []), 10)).ends_with(",\"idempotency\":\"none\",\"cost\":10}")
+expect Op.is_no_auto_approve(Op.no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, [])))
+expect !Op.is_no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))
+expect Op.check([Op.no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))]) == []
+expect Op.check([Op.no_auto_approve(test_op("thing.put", [Write], KeyRequired, []))]) == ["thing.put: no_auto_approve needs a Money or Irreversible effect"]
 expect Op.check([test_op("thing.put", [Write], None, [])]) == ["thing.put: an op with a non-read effect needs idempotency: KeyRequired"]
 
 expect Op.check([test_op("thing.get", [Read], KeyRequired, [])]) == ["thing.get: a read-only op takes idempotency: None"]

@@ -1,13 +1,13 @@
 {
-  "trace": "tr_7d15503c5fe55778",
+  "trace": "tr_19a61695d042e6cd",
   "op": "customer.search",
   "mode": "live",
   "input": {
     "query": "Acme"
   },
   "idempotency_key": null,
-  "id_seed": "8e73a52231efda5878d9e64f962fe4c7",
-  "now_ns": 1797415351956735688,
+  "id_seed": "f0874724b926a8ca7344ea3ef2bd98ea",
+  "now_ns": 1797420818238252900,
   "replayable": true,
   "reads": [
     {
@@ -44,6 +44,6 @@
     }
   },
   "effects": [],
-  "started_at": "2026-12-16T10:02:31Z",
+  "started_at": "2026-12-16T11:33:38Z",
   "duration_ms": 0
 }

@@ -77,9 +77,13 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       approvals through bifrost's gate (`invoicing approvals`, `just approvals-check`),
       jobs (`Op.job`, `invoice.totals`, `invoicing jobs`). The whole v0.2.0 suite passes
       (ten files, `02-jobs.hurl` included).
-- [ ] **M9: next.** Candidates: input `Check`s in the published schemas; cost budgets
-      and `External` effects (bifrost `Route.cost`, `Tx.external`); reproducible bundles
-      across machines; Windows; the roc-awesome entry.
+- [x] **M9: contract v0.3.0.** Pin bifrost `v0.3.0` and agent-contract v0.3.0. Ops that
+      never auto-approve (`Op.no_auto_approve`, `invoice.delete`), cost budgets
+      (`Op.cost`, `invoice.export`, `GALDR_COST_BUDGET`), and outside calls by two-phase
+      decide (`Effect.external`, `invoice.send` through a fake `mail.send` in the host).
+      The whole v0.3.0 suite passes (13 files).
+- [ ] **M10: next.** Candidates: input `Check`s in the published schemas; `Money`
+      effects; reproducible bundles across machines; Windows; the roc-awesome entry.
 
 ## Definition of done
 

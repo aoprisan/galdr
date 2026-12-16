@@ -1,13 +1,13 @@
 {
-  "trace": "tr_30b1d43d9fc58c20",
+  "trace": "tr_b9e9b3f5694c6990",
   "op": "invoice.totals",
   "mode": "plan",
   "input": {
     "customer_id": "cus_7a5cf9830b03be84"
   },
   "idempotency_key": null,
-  "id_seed": "551f2bdfb905e5099670f09550a90b1f",
-  "now_ns": 1797415352754461668,
+  "id_seed": "0b9eab248384814c9c728ea1007e5afd",
+  "now_ns": 1797420818904586376,
   "replayable": true,
   "reads": [
     {
@@ -31,7 +31,7 @@
           "id": "inv_c0c3de02abf17fd6",
           "version": 2,
           "record": {
-            "created_at": "2026-12-16T10:02:32Z",
+            "created_at": "2026-12-16T11:33:38Z",
             "currency": "EUR",
             "customer_id": "cus_7a5cf9830b03be84",
             "invoice_id": "inv_c0c3de02abf17fd6",
@@ -62,6 +62,6 @@
     }
   },
   "effects": [],
-  "started_at": "2026-12-16T10:02:32Z",
+  "started_at": "2026-12-16T11:33:38Z",
   "duration_ms": 0
 }

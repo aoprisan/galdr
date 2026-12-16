@@ -2,6 +2,47 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M9, agent-contract v0.3.0 on bifrost `v0.3.0`. **External effects use a
+  two-phase decide.** `decide` returns `Effect.external(service, request)`; the host
+  makes each call through `Tx.external` and runs `decide` again with the responses in
+  `loaded.external`, keyed by service name with `.` as `_` (`mail.send` ->
+  `loaded.external.mail_send`; Roc field names cannot hold a dot). The op types that
+  field as optional (`external ?: { mail_send : MailSent }`): the first phase sees it
+  absent and its output is discarded; the second decision is the one applied, and it
+  must name the same calls (service and request), or the call fails 500. The host,
+  not Roc, fills nothing in: `decide` stays a pure function of `input` and `loaded`
+  (ground rule 4), so replay reruns both phases from the record. How it meets the
+  rest of the contract:
+  - Plan mode: `Tx.external` calls nothing and returns the service's planned response
+    (`msg_planned` for `mail.send`), so the second phase decides on a placeholder and
+    the plan shows the `external` effect. Committing such a plan does not apply its
+    writes: bifrost re-runs the op live with the plan's input and key.
+  - Traces: one call, one trace. `Tx.external` records each call (request and
+    response) once; the first decide makes no call and leaves no record. The trace's
+    decision is the second phase's. `galdr replay` gets the recorded responses back
+    from `Tx.external`, so a send fixture replays `same` without a service.
+  - Retries: the service key is bifrost's `ext_<hash>` of op, Idempotency-Key and
+    position, and a retry with the same key is an idempotent replay anyway.
+  The alternative, the host filling a placeholder in the output, was rejected: it puts
+  output shaping in the host and a value in the result that `decide` never saw. Each
+  op calls a service at most once (a second call to the same service is a 500), which
+  keeps the `loaded.external` keys unique; lift it when an op needs two calls.
+- 2026-12-16: Outside services live in the host (`host/src/outside.zig`), each with a
+  planned response and a call. The only one is a fake `mail.send` that sends nothing
+  and answers `msg_` plus 16 hex digits of Wyhash(key), as bifrost's reference fake
+  does, so a retried call answers the same id. An unknown service is a 500 naming it.
+  `Money` effects still answer 501.
+- 2026-12-16: Cost is `Op.cost(op, units)`, a modifier like `Op.job`, adding `"cost"`
+  to the descriptor; the host maps it onto `Route.cost`. The budget is deployment
+  configuration, not app code: `GALDR_COST_BUDGET` (units per caller IP per hour),
+  unset means unlimited. `just serve-and-hurl` and `just example` set 30, the
+  contract's figure. Because 03-cost spends the whole budget, the suite recipe refuses
+  to start when its port already answers (as bifrost's does).
+- 2026-12-16: `Op.no_auto_approve(op)` marks a gated op that always waits for a human
+  (bifrost's `App.auto_approve_except`), e.g. `invoice.delete`. It is host-only: the
+  describe JSON lists such ops in a top-level `no_auto_approve`, not in the
+  descriptor. On an op with no `Money` or `Irreversible` effect it is a contract
+  problem, since there is no gate to keep shut.
 - 2026-12-16: M8, agent-contract v0.2.0 on bifrost `v0.2.0`. Approvals and jobs are
   bifrost's, as the host owns the contract. galdr maps descriptors onto routes:
   `money` and `irreversible` classes become `gated_effects`, and `"job": true` becomes
