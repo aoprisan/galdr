@@ -29,6 +29,8 @@ test: check
     just contract-fetch
     just serve-and-hurl 18080 .contract/tests/*.hurl
     just approvals-check 18079
+    roc build examples/refunds/main.roc --output=refunds
+    just refunds-check 18078
 
 # The human-approval gate, which the contract suite cannot cover (it auto-approves):
 # without AGENT_CONTRACT_AUTO_APPROVE, invoice.issue waits for `invoicing approvals`.
@@ -58,6 +60,40 @@ approvals-check port:
     [ "$(post /op/invoice.issue s2 "{\"invoice_id\":\"${inv[2]}\"}" | jq -r .error.code)" = approval_required ] || fail "retry after rejection"
     [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" = 0 ] || fail "nothing should be pending"
     echo "approvals-check: gate, approve, reject and retries ok"
+
+# Money effects end to end (examples/refunds, built as ./refunds): a plan moves nothing
+# and lists a money effect; a live refund waits for a human, then moves the money once
+# through payments.transfer; its trace replays from the recorded payment.
+refunds-check port:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d); db="$dir/app.sqlite"; b=http://127.0.0.1:{{port}}
+    PORT={{port}} GALDR_DB="$db" ./refunds 2>"$dir/log" & pid=$!
+    trap 'kill $pid 2>/dev/null; rm -rf "$dir"' EXIT
+    for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' $b/_agent/ops && break; sleep 0.1; done
+    post() { curl -s --noproxy '*' -X POST "$b$1" -H "Idempotency-Key: $2" -d "$3"; }
+    fail() { echo "refunds-check: $1" >&2; exit 1; }
+    inv=$(post /op/invoice.record r1 '{"customer_id":"cus_1","currency":"EUR","total_cents":2500}' | jq -r .data.invoice_id)
+    plan=$(post '/op/invoice.refund?mode=plan' p1 "{\"invoice_id\":\"$inv\"}")
+    jq -e '.data.payment_id == "pay_planned" and ([.plan.effects[] | select(.kind == "money" and .target == "payments.transfer")] | length == 1)' <<<"$plan" >/dev/null || fail "plan: $plan"
+    res=$(post /op/invoice.refund f1 "{\"invoice_id\":\"$inv\"}")
+    [ "$(jq -r .error.code <<<"$res")" = approval_required ] || fail "refund was not gated: $res"
+    get() { post /op/invoice.get "" "{\"invoice_id\":\"$inv\"}"; }
+    [ "$(get | jq -r .data.status)" = issued ] || fail "money moved before the approval"
+    approved=$(GALDR_DB="$db" ./refunds approvals approve "$(jq -r .approval <<<"$res" | sed 's|.*/||')")
+    jq -e '.status == "approved" and (.response.data.payment_id | startswith("pay_"))' <<<"$approved" >/dev/null || fail "approve: $approved"
+    done=$(post /op/invoice.refund f1 "{\"invoice_id\":\"$inv\"}")
+    pay=$(jq -r .data.payment_id <<<"$done")
+    [[ "$pay" =~ ^pay_[0-9a-f]{16}$ ]] || fail "retry after approval: $done"
+    [ "$(get | jq -r .data.payment_id)" = "$pay" ] || fail "the invoice does not carry the payment"
+    [ "$(post /op/invoice.refund f2 "{\"invoice_id\":\"$inv\"}" | jq -r .error.code)" = already_refunded ] || fail "a second refund was not refused"
+    # The approved run moved the money; the retry above was an idempotent replay.
+    trace=$(curl -s --noproxy '*' "$b/_agent/trace/$(jq -r .response.trace <<<"$approved")")
+    jq -e '[.effects[] | select(.kind == "money" and .target == "payments.transfer")] | length == 1' <<<"$trace" >/dev/null || fail "trace: $trace"
+    curl -s --noproxy '*' "$b/_agent/trace/$(jq -r .response.trace <<<"$approved")/replay" > "$dir/refund.json"
+    grep -q '"money":true' "$dir/refund.json" || fail "the replay record does not mark the money call"
+    ./refunds replay "$dir/refund.json" | grep -q '^same ' || fail "the refund does not replay"
+    echo "refunds-check: plan, gate, approval, one payment, trace and replay ok"
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 # The reference app's cost budget is 30 units per caller per hour, and 03-cost spends all of

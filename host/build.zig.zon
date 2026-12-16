@@ -4,11 +4,11 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
-        // Tag v0.3.0 (docs/bifrost-coordination.md).
+        // main at aoprisan/bifrost#17 (version 0.5.0, Tx.money); tag v0.5.0 to come.
         // Pinned by commit; see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#594583c3a38135fba676234804cfd551f327223f",
-            .hash = "bifrost-0.3.0-IQychxfJBQD0WX5VlpZ8xzhNlKYSuIH-tPbFa2azqOVB",
+            .url = "git+https://github.com/aoprisan/bifrost#1ef9291f8f6958e65d6527b5a817c624edbc3906",
+            .hash = "bifrost-0.5.0-IQych_9sBgB4G5izu8Xy7WFKu65waOFN-P-B-BZo9RGF",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,

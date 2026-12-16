@@ -11,6 +11,7 @@ platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query
                    Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
+examples/refunds   a small app for Money effects (invoice.refund)
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -41,6 +42,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just dev` | Rebuilds on save and restarts the app on :8080 (`docs/dev-loop.md`). |
 | `just record-fixtures` | Re-records the replay fixtures from a fresh server. |
 | `just approvals-check PORT` | Runs the human-approval gate end to end (part of `just test`). |
+| `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
 
@@ -85,8 +87,13 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M10: checks in schemas.** An op's `checks` appear in its published input schema
       (`minLength`/`maxLength`, `minimum`/`maximum`, `minItems`/`maxItems`, `enum`), so
       discovery and MCP show the limits the server enforces.
-- [ ] **M11: next.** Candidates: `Money` effects; more than one call per outside service;
-      reproducible bundles across machines; Windows; the roc-awesome entry.
+- [x] **M11: money.** `Money` effects move money through the host's `payments.transfer`
+      (a fake) with bifrost's `Tx.money` (aoprisan/bifrost#17), behind the approval gate,
+      shown as `money` effects. Example `examples/refunds` (`invoice.refund`), checked end
+      to end by `just refunds-check`.
+- [ ] **M12: next.** Candidates: move the bifrost pin to the `v0.5.0` tag; more than
+      one call per outside service; reproducible bundles across machines; Windows; the
+      roc-awesome entry.
 
 ## Definition of done
 

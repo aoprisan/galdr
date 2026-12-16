@@ -112,6 +112,12 @@ record and is stored as its JSON encoding.
 The host rejects any effect whose class is not in the op's `effects` list, and any
 `Money` effect without an approval.
 
+A `Money` effect moves money through the host's payments service, `payments.transfer`
+(a fake in the examples), the same way as an `External` call: the second decide gets
+`loaded.external.payments_transfer` (`{ payment_id : Str }`), a plan gets
+`pay_planned`, and plans and traces list it as a `money` effect. See
+`examples/refunds`.
+
 An `External` effect is a call to an outside service that the host provides
 (`host/src/outside.zig`). `decide` runs twice: first without the response, to name
 the calls; the host makes them (a plan gets the service's planned response) and runs
