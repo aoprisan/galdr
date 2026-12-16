@@ -45,6 +45,8 @@ pub const OpInfo = struct {
     gated: []const host.EffectKind = &.{},
     /// The descriptor's `cost` (`Op.cost`): units one call spends from the caller's budget.
     cost: u32 = 0,
+    /// The op's plain HTTP route (`Op.http`, `docs/rest-bindings.md`), if it has one.
+    http: ?host.rest.Binding = null,
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -132,6 +134,8 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         problems = out;
     }
 
+    if (root.object.get("http")) |h| problems = try bindRoutes(gpa, ops, h, problems);
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -148,6 +152,128 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
     return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = descs };
+}
+
+/// Parse the `http` list of `roc_describe` (`Op.http`) into the ops' bindings, and
+/// check each one with bifrost's rules (`host.rest.check`, `host.rest.duplicate`): a
+/// violation becomes a contract problem, so the host refuses to serve.
+fn bindRoutes(gpa: std.mem.Allocator, ops: []OpInfo, list: std.json.Value, problems_in: []const []const u8) DescribeError![]const []const u8 {
+    if (list != .array) return error.InvalidDescribe;
+    var problems: std.ArrayList([]const u8) = .empty;
+    try problems.appendSlice(gpa, problems_in);
+    for (list.array.items) |h| {
+        const name = try str(h, "op");
+        const op = for (ops) |*o| {
+            if (std.mem.eql(u8, o.name, name)) break o;
+        } else {
+            try problems.append(gpa, try std.fmt.allocPrint(gpa, "{s}: has a route but no such op is declared", .{name}));
+            continue;
+        };
+        const method_s = try str(h, "method");
+        const method = std.meta.stringToEnum(host.rest.Method, method_s) orelse return error.InvalidDescribe;
+        const path = try str(h, "path");
+        const status_v = h.object.get("status") orelse return error.InvalidDescribe;
+        if (status_v != .integer or status_v.integer < 0 or status_v.integer > 999) return error.InvalidDescribe;
+        const location = try str(h, "location");
+        const errs_v = try arr(h, "errors");
+        const errs = try gpa.alloc(host.rest.ErrorStatus, errs_v.len);
+        for (errs_v, errs) |ev, *e| {
+            const st = (if (ev == .object) ev.object.get("status") else null) orelse return error.InvalidDescribe;
+            if (st != .integer or st.integer < 0 or st.integer > 999) return error.InvalidDescribe;
+            e.* = .{ .code = try str(ev, "code"), .status = @intCast(st.integer) };
+        }
+        const out_fields = try propertyNames(gpa, op.value, "output_schema");
+        const status: u16 = if (status_v.integer != 0) @intCast(status_v.integer) else if (out_fields != null and out_fields.?.len == 0 and !op.pages) 204 else 200;
+        const binding: host.rest.Binding = .{
+            .method = method,
+            .path = path,
+            .status = status,
+            .location = if (location.len > 0) location else null,
+            .key = if (std.mem.eql(u8, try str(h, "key"), "optional")) .optional else .required,
+            .errors = errs,
+            .fields = try inputFields(gpa, op.value),
+        };
+        const codes = try gpa.alloc([]const u8, op.errors.len);
+        for (op.errors, codes) |e, *c| c.* = e.code;
+        const facts: host.rest.OpFacts = .{
+            .read_only = op.classes.count() == 1 and op.classes.contains(.read),
+            .gated = op.gated.len > 0,
+            .error_codes = codes,
+            .output_fields = out_fields,
+        };
+        if (host.rest.check(binding, facts)) |v| {
+            const subject = if (v.subject.len > 0) try std.fmt.allocPrint(gpa, " ({s})", .{v.subject}) else "";
+            try problems.append(gpa, try std.fmt.allocPrint(gpa, "{s}: binds {s} {s}: {s}{s} (rule {s})", .{ name, method_s, path, v.message, subject, v.rule }));
+        } else if (op.http != null) {
+            try problems.append(gpa, try std.fmt.allocPrint(gpa, "{s}: has more than one route", .{name}));
+        } else op.http = binding;
+    }
+    // Rule http-route-duplicate: `duplicate` only reads `Route.http`.
+    const routes = try gpa.alloc(host.Route, ops.len);
+    for (ops, routes) |op, *r| r.* = .{ .name = op.name, .call = trampolines[0], .http = op.http };
+    if (host.rest.duplicate(routes)) |pair| {
+        const b = ops[pair[1]].http.?;
+        try problems.append(gpa, try std.fmt.allocPrint(gpa, "{s} and {s} both bind {s} {s} (rule http-route-duplicate)", .{ ops[pair[0]].name, ops[pair[1]].name, @tagName(b.method), b.path }));
+    }
+    return problems.items;
+}
+
+/// Top-level property names of a descriptor schema, or null when it has none listed.
+fn propertyNames(gpa: std.mem.Allocator, d: std.json.Value, key: []const u8) DescribeError!?[]const []const u8 {
+    const schema = d.object.get(key) orelse return null;
+    if (schema != .object) return null;
+    const props = schema.object.get("properties") orelse return null;
+    if (props != .object) return null;
+    const out = try gpa.alloc([]const u8, props.object.count());
+    for (props.object.keys(), out) |k, *o| o.* = k;
+    return out;
+}
+
+/// The input's top-level fields with the kind a path or query string converts to.
+fn inputFields(gpa: std.mem.Allocator, d: std.json.Value) DescribeError![]const host.rest.Field {
+    const schema = d.object.get("input_schema") orelse return &.{};
+    if (schema != .object) return &.{};
+    const props = schema.object.get("properties") orelse return &.{};
+    if (props != .object) return &.{};
+    const out = try gpa.alloc(host.rest.Field, props.object.count());
+    var it = props.object.iterator();
+    var i: usize = 0;
+    while (it.next()) |e| : (i += 1) out[i] = .{ .name = e.key_ptr.*, .kind = kindOf(e.value_ptr.*) };
+    return out;
+}
+
+/// `{"type":"integer"}`, `{"type":["integer","null"]}` or an `anyOf` with one non-null
+/// member -> `.integer`; anything else (objects, arrays, unions) -> `.other`.
+fn kindOf(schema: std.json.Value) host.rest.Kind {
+    if (schema != .object) return .other;
+    if (schema.object.get("type")) |t| switch (t) {
+        .string => |name| return kindNamed(name),
+        .array => |a| {
+            var kind: ?host.rest.Kind = null;
+            for (a.items) |v| {
+                if (v != .string) return .other;
+                if (std.mem.eql(u8, v.string, "null")) continue;
+                if (kind != null) return .other;
+                kind = kindNamed(v.string);
+            }
+            return kind orelse .other;
+        },
+        else => return .other,
+    };
+    if (schema.object.get("anyOf") orelse schema.object.get("oneOf")) |any| if (any == .array) {
+        var kind: ?host.rest.Kind = null;
+        for (any.array.items) |m| {
+            if (m == .object) if (m.object.get("type")) |t| if (t == .string and std.mem.eql(u8, t.string, "null")) continue;
+            if (kind != null) return .other;
+            kind = kindOf(m);
+        }
+        return kind orelse .other;
+    };
+    return .other;
+}
+
+fn kindNamed(name: []const u8) host.rest.Kind {
+    return std.meta.stringToEnum(host.rest.Kind, name) orelse .other;
 }
 
 /// When the descriptor's output schema has a top-level `next_cursor` (see platform
@@ -191,6 +317,7 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .gated_effects = op.gated,
         .job = op.job,
         .cost = op.cost,
+        .http = op.http,
     };
     return route_table[0..app.ops.len];
 }
@@ -1024,4 +1151,106 @@ test "rfc3339" {
     var buf: [64]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     try testing.expectEqualStrings("2026-12-15T12:05:00Z", try rfc3339(fba.allocator(), 1_797_336_300 * std.time.ns_per_s));
+}
+
+// ---- REST routes (`Op.http`, docs/rest-bindings.md) ----
+
+const rest_describe =
+    \\{"galdr":"0.5.0","ops":[
+    \\{"name":"t.put","doc":"Put.","input_schema":{"type":"object","properties":{"id":{"type":"string"},"n":{"type":["integer","null"]}}},
+    \\ "output_schema":{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string"}}},"effects":["write"],"idempotency":"key_required",
+    \\ "errors":[{"code":"already_exists","next":[]}]},
+    \\{"name":"t.find","doc":"Find.","input_schema":{"type":"object","properties":{"name":{"type":"string"}}},"output_schema":{"type":"object","properties":{"rows":{}}},
+    \\ "effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.seal","doc":"Seal.","input_schema":{"type":"object","properties":{"id":{"type":"string"}}},"output_schema":{"type":"object","properties":{}},
+    \\ "effects":["write","irreversible"],"idempotency":"key_required","errors":[]}
+    \\],"http":[
+    \\{"op":"t.put","method":"PUT","path":"/t/{id}","status":201,"location":"/t/{id}","key":"required","errors":[{"code":"already_exists","status":409}]},
+    \\{"op":"t.find","method":"GET","path":"/t","status":0,"location":"","key":"required","errors":[]},
+    \\{"op":"t.seal","method":"POST","path":"/t/{id}/seal","status":0,"location":"","key":"required","errors":[]}
+    \\],"problems":[]}
+;
+
+fn restHeader(res: host.Response, name: []const u8) ?[]const u8 {
+    for (res.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+    return null;
+}
+
+test "REST routes: bound from roc_describe and served by bifrost_host" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const described = try parseDescribe(a, rest_describe);
+    try testing.expectEqual(@as(usize, 0), described.problems.len);
+    const put = described.ops[0].http.?;
+    try testing.expectEqual(host.rest.Method.PUT, put.method);
+    try testing.expectEqual(host.rest.Kind.integer, put.fields[1].kind);
+    // An output with no fields answers 204.
+    try testing.expectEqual(@as(u16, 204), described.ops[2].http.?.status);
+    try testing.expectEqual(@as(u16, 200), described.ops[1].http.?.status);
+
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    g_fixed_now = "2026-12-15T12:00:00Z";
+    defer g_fixed_now = null;
+    const app: host.App = .{
+        .io = testing.io,
+        .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
+        .store = &store,
+        .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
+    };
+
+    const made = app.handle(a, .{ .method = .PUT, .path = "/t/a", .body = "{\"n\":3}", .idempotency_key = "k1" });
+    try testing.expectEqual(@as(u16, 201), made.status);
+    try testing.expectEqualStrings("{\"id\":\"a\",\"key\":\"k1\"}", made.body);
+    try testing.expectEqualStrings("/t/a", restHeader(made, "Location").?);
+
+    // A domain error gets the binding's status, as problem+json.
+    const dup = app.handle(a, .{ .method = .PUT, .path = "/t/a", .body = "{}", .idempotency_key = "k2" });
+    try testing.expectEqual(@as(u16, 409), dup.status);
+    try testing.expectEqualStrings("application/problem+json", dup.content_type);
+    try testing.expect(std.mem.indexOf(u8, dup.body, "\"code\":\"already_exists\"") != null);
+
+    // Path and body disagree: 400 before the op runs.
+    const clash = app.handle(a, .{ .method = .PUT, .path = "/t/a", .body = "{\"id\":\"b\"}", .idempotency_key = "k3" });
+    try testing.expectEqual(@as(u16, 400), clash.status);
+
+    const found = app.handle(a, .{ .method = .GET, .path = "/t", .query = "name=x" });
+    try testing.expectEqual(@as(u16, 200), found.status);
+    try testing.expectEqualStrings("{\"rows\":[]}", found.body);
+
+    const wrong = app.handle(a, .{ .method = .DELETE, .path = "/t" });
+    try testing.expectEqual(@as(u16, 405), wrong.status);
+    try testing.expectEqualStrings("GET, HEAD", restHeader(wrong, "Allow").?);
+
+    // A gated op answers 202 with the approval to wait for.
+    const sealed = app.handle(a, .{ .method = .POST, .path = "/t/a/seal", .body = "{}", .idempotency_key = "k4" });
+    try testing.expectEqual(@as(u16, 202), sealed.status);
+    try testing.expect(restHeader(sealed, "Location") != null);
+
+    // The envelope endpoint is unchanged.
+    const env = app.handle(a, .{ .method = .POST, .path = "/op/t.find", .body = "{\"name\":\"x\"}" });
+    try testing.expect(std.mem.startsWith(u8, env.body, "{\"ok\":true"));
+}
+
+test "REST routes: a bad binding is a contract problem" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const bad = try std.mem.replaceOwned(u8, a, rest_describe,
+        \\{"op":"t.find","method":"GET","path":"/t","status":0
+    ,
+        \\{"op":"t.nope","method":"GET","path":"/x","status":0,"location":"","key":"required","errors":[]},
+        \\{"op":"t.put","method":"GET","path":"/q/{id}","status":0,"location":"","key":"required","errors":[]},
+        \\{"op":"t.put","method":"PUT","path":"/z/{id}","status":0,"location":"","key":"required","errors":[]},
+        \\{"op":"t.find","method":"PUT","path":"/t/{name}","status":0
+    );
+    const described = try parseDescribe(a, bad);
+    var all: std.ArrayList(u8) = .empty;
+    for (described.problems) |p| try all.print(a, "{s}\n", .{p});
+    try testing.expect(std.mem.indexOf(u8, all.items, "t.nope: has a route but no such op is declared") != null);
+    try testing.expect(std.mem.indexOf(u8, all.items, "t.put: has more than one route") != null);
+    try testing.expect(std.mem.indexOf(u8, all.items, "(rule http-route-duplicate)") != null);
+    try testing.expect(std.mem.indexOf(u8, all.items, "t.put: binds GET /q/{id}: ") != null);
+    try testing.expect(std.mem.indexOf(u8, all.items, "(rule http-get-read-only)") != null);
 }
