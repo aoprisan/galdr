@@ -1,9 +1,10 @@
 # Coordination with bifrost
 
 galdr's host depends on `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost),
-pinned in `host/build.zig.zon` to commit `65d1d85` on branch `claude/galdr-aarch64-zig0170`.
-That branch is bifrost's M4 (`635f884` on `claude/sharp-bell-1wjfen`) plus the two fixes
-below; `main` is still the initial commit. Status as of 2026-12-15:
+pinned in `host/build.zig.zon` to commit `93a623d` on branch `claude/galdr-aarch64-zig0170`.
+That branch is bifrost v0.1.0 (`34ce12a` on `claude/sharp-bell-1wjfen`) plus the fixes
+below, proposed in aoprisan/bifrost#2 (base `claude/sharp-bell-1wjfen`). `main` is still
+the initial commit. Status as of 2026-12-16:
 
 ## 1. aarch64 targets do not compile: fixed in `1f68c78`
 
@@ -30,7 +31,17 @@ galdr dropped its `x64win` target: SQLite's C source needs libc headers that Zig
 not ship for the msvc ABI that the Roc template links with. Options for later are a
 `windows-gnu` host, or prebuilt SQLite objects for msvc.
 
-## 5. Merge or tag the work branch (open)
+## 5. Contract alignment for M5: in aoprisan/bifrost#2
+
+Galdr passes the pinned agent-contract suite only with these host changes:
+
+- traces in the contract's schema, with replay records moved to `/_agent/trace/{id}/replay`;
+- traces for idempotent replays (each with a new trace id) and for refusals;
+- applied effects only in traces;
+- `next_cursor`, `?fields` and `X-Agent-Budget`;
+- MCP session ids, `_` tool names and the `_meta` idempotency key.
+
+## 6. Merge or tag the work branch (open)
 
 A commit on an unmerged branch can disappear if that branch is rebased or deleted. A tag
 (e.g. `v0.0.1`) or a merge to `main` would give galdr a stable pin.

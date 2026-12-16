@@ -58,8 +58,9 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       `roc_decide`, applies effects in one SQLite transaction, enforces effect classes.
       `04-errors.hurl` and `05-plan-commit.hurl` pass (and `03-envelope.hurl`); `just test`
       runs them from the pinned suite.
-- [ ] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
-      Whole suite passes.
+- [x] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
+      Whole suite passes (`just test` runs all nine files). The host-side fixes are in
+      bifrost (aoprisan/bifrost#2, pinned by commit).
 - [ ] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
       trace; document the dev loop with the new compiler's hot code loading.
 - [ ] **M7: release.** Bundle the platform (`.tar.zst` with the template's release flow),

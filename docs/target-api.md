@@ -24,7 +24,7 @@ platform ""
 	requires {
 		ops : List(Op)
 	}
-	exposes [Op, Query, Effect, Id]
+	exposes [Op, Query, Effect, Id, Check, Page]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
@@ -113,5 +113,9 @@ The host rejects any effect whose class is not in the op's `effects` list, and a
    false` for hosts that check first.
 3. **Errors as tags.** *Done (M2).* Each error tag maps to a snake_case `code`
    (`CustomerNotFound` → `customer_not_found`); a payload goes in `detail`.
-4. **Untrusted text.** An opaque `Untrusted` nominal type whose encoder writes
-   `{"untrusted": …}`.
+4. **Untrusted text.** *Resolved (M5).* A field typed `{ untrusted : Str }` encodes to
+   `{"untrusted": …}`, and its schema carries `"x-untrusted": true`. Wrap user-written
+   text in outputs: `name: { untrusted: c.name }`.
+5. **Pagination.** *Resolved (M5).* `Page.of(rows, id_of, cursor, limit)` returns `rows`
+   and `next_cursor`. Return `next_cursor : Str` at the top of the output (`""` on the
+   last page), and the host moves it into the envelope.

@@ -2,6 +2,37 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M5 acceptance. `just test` runs the whole pinned suite (02-discovery,
+  02-mcp, 03 to 09); `contract_passing` is gone.
+- 2026-12-16: The contract gaps M5 found in `bifrost_host` were fixed there, not worked
+  around in galdr, because the host owns the contract. Trace shape, traces for replays
+  and refusals, `next_cursor`, `?fields`, `X-Agent-Budget`, MCP session ids, `_` tool
+  names and the `_meta` idempotency key are on bifrost branch
+  `claude/galdr-aarch64-zig0170`, which is upstream v0.1.0 merged with galdr's aarch64
+  and Zig 0.17.0 fixes. That branch is proposed in aoprisan/bifrost#2, and galdr pins
+  `93a623d`.
+- 2026-12-16: Descriptors follow `schemas/op-descriptor.schema.json`: `input_schema` and
+  `output_schema` (were `input`/`output`), and each error has a `title` (`Customer not
+  found`, from its code). `/_agent/ops` is a JSON array of descriptors.
+- 2026-12-16: OpenAPI 3.1, llms.txt, the A2A agent card and the MCP tool list are
+  generated in Zig (`host/src/discovery.zig`) from the descriptors `roc_describe`
+  returns, not in Roc. They are formatting of data the host already has. MCP tools are
+  named with `_` (`invoice_create`), and their `inputSchema` is the descriptor's
+  `input_schema`. A keyed op takes its key as `params._meta.idempotency_key`. The host
+  refuses to serve two ops with the same tool name. `GALDR_APP_NAME` sets the app name
+  shown in these documents.
+- 2026-12-16: Untrusted text is the record `{ untrusted : Str }`, not an opaque nominal
+  type (target-api open question 4). It encodes to the contract's `{"untrusted": "..."}`
+  and parses back with the derived codecs, so no custom encoder is needed in Roc 0.1.
+  `Codec`'s schema marks any record whose only field is `untrusted` with
+  `"x-untrusted": true`. The reference app stores plain text and wraps it in its
+  outputs (`customer.search` names, `invoice.get` line descriptions).
+- 2026-12-16: Pagination is `Page.of(rows, id_of, cursor, limit)`. The cursor is the id
+  of the last item returned, and rows come ordered by id. An unknown cursor starts from
+  the beginning. An op returns `next_cursor : Str` as a top-level output field, `""` on
+  the last page. The host moves a non-empty one into the envelope and removes the field
+  from `data` and from the descriptor's `output_schema`. This keeps `decide`'s return
+  type unchanged.
 - 2026-12-15: M4 acceptance. The contract lives in `aoprisan/agents-web-framework` (its
   README calls it agent-contract); the justfile pins it by commit (`contract_ref`, no
   tags yet) and `just test` runs the suite files galdr passes (`contract_passing`: 03, 04,
