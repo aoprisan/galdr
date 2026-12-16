@@ -1,6 +1,6 @@
 .{
     .name = .galdr_host,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).

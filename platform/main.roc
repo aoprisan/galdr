@@ -34,8 +34,8 @@ describe_for_host : {} -> Str
 describe_for_host = |{}|
 	JsonText.object(
 		[
-			("galdr", JsonText.str("0.1.0")),
-			("agent_contract", JsonText.str("0.1")),
+			("galdr", JsonText.str("0.2.0")),
+			("agent_contract", JsonText.str("0.2")),
 			("ops", JsonText.array(ops.map(Op.descriptor))),
 			("problems", JsonText.array(Op.check(ops).map(JsonText.str))),
 		],
