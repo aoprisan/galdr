@@ -32,10 +32,37 @@ test: check
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 serve-and-hurl port +files:
     db=$(mktemp -d)/app.sqlite; \
-      PORT={{port}} GALDR_DB="$db" AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing & pid=$!; \
+      PORT={{port}} GALDR_DB="$db" AGENT_CONTRACT_AUTO_APPROVE=1 ${GALDR_BIN:-./invoicing} & pid=$!; \
       trap 'kill $pid 2>/dev/null; rm -rf "$(dirname "$db")"' EXIT; \
       for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' http://127.0.0.1:{{port}}/_agent/ops && break; sleep 0.1; done; \
       hurl --test --noproxy '*' --variable base=http://127.0.0.1:{{port}} --variable run_id=$(date +%s%N) {{files}}
+
+# The platform bundle (.tar.zst) for every target, in `dir`, with an SBOM, plus the
+# release gate: the invoicing app, built from the bundle as a user would get it,
+# replays the fixtures and passes the whole contract suite (docs/release.md).
+bundle dir=".zig-cache/release-platform" version="0.1.0":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    blueprint run build-release
+    blueprint run script-tests
+    rm -rf "{{dir}}" && mkdir -p "{{dir}}"
+    out=$(blueprint run bundle -- --output-dir "{{dir}}" | tee /dev/stderr)
+    archive=$(sed -n 's/^Created: //p' <<<"$out")
+    name=$(basename "$archive" .tar.zst)
+    blueprint run sbom && cp dist/platform.spdx.json "{{dir}}/"
+    # Roc finds a platform URL's archive in its cache by the hash in the name.
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/roc/packages/$name"
+    rm -rf "$cache" && mkdir -p "$cache" && tar --zstd -xf "$archive" -C "$cache"
+    app=$(mktemp -d); trap 'rm -rf "$app"' EXIT
+    url="https://github.com/aoprisan/galdr/releases/download/v{{version}}/$name.tar.zst"
+    sed "1s|.*|app [ops] { pf: platform \"$url\" }|" examples/invoicing/main.roc > "$app/main.roc"
+    roc build "$app/main.roc" --output="$app/invoicing"
+    roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
+    "$app/invoicing" --check-host
+    AGENT_CONTRACT_AUTO_APPROVE=1 "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
+    just contract-fetch
+    GALDR_BIN="$app/invoicing" just serve-and-hurl 18081 .contract/tests/*.hurl
+    echo "platform: $url"
 
 # Record replay fixtures from a running app: one call per interesting decision, each
 # saved as the replay record (GET /_agent/trace/{id}/replay). `just test` replays them.
