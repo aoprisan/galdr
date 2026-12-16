@@ -2,6 +2,30 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M8, agent-contract v0.2.0 on bifrost `v0.2.0`. Approvals and jobs are
+  bifrost's, as the host owns the contract. galdr maps descriptors onto routes:
+  `money` and `irreversible` classes become `gated_effects`, and `"job": true` becomes
+  `Route.job`. galdr's own 501 for gated ops is gone. A human decides with `invoicing
+  approvals [list [--all] | approve ID [REASON] | reject ID [REASON]]`; this is a CLI
+  on the app binary, not an HTTP endpoint, because the contract leaves deciding to the
+  server and an HTTP approve would let an agent approve its own call. The command runs
+  against `GALDR_DB` while the server runs, and SQLite serialises the two processes.
+- 2026-12-16: Jobs are declared with `Op.job(Op.define(...))`, not a new `define`
+  field, so existing ops stay unchanged. The modifier adds `"job": true` to the
+  descriptor. Before queuing a job, bifrost calls the route with `validate_only`;
+  galdr then runs `load`, which parses and checks the input, and stops. Input errors
+  come back at once, and domain errors (`customer_not_found`) arrive as the failed
+  job's `response`, which the contract allows.
+- 2026-12-16: `just approvals-check` covers the human side of the gate end to end,
+  because the contract suite runs with auto-approve. It checks: gated, approve
+  (reason untrusted), reject, no second decision, invoice states, and retries after
+  each decision.
+- 2026-12-16: Replay skips the approval gate. It re-runs the decision through
+  bifrost's `execute`, so `AGENT_CONTRACT_AUTO_APPROVE` no longer matters there. A
+  `job_started` record is not replayable (the handler only validated); the job's own
+  run trace is. `examples/invoicing/fixtures/traces/invoice_totals_plan.json` covers
+  the job op in plan mode.
+
 - 2026-12-16: galdr v0.1.0 is published from `main` (`5f42d64`), without an SBOM. The
   template's `scripts/sbom.roc` reads the archive from `dist/`, and `just bundle` left it
   in its output dir. The failure sat in an `a && b` line, which `set -e` does not stop on.

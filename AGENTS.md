@@ -40,6 +40,8 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just example` | Runs the invoicing app on :8080. |
 | `just dev` | Rebuilds on save and restarts the app on :8080 (`docs/dev-loop.md`). |
 | `just record-fixtures` | Re-records the replay fixtures from a fresh server. |
+| `just approvals-check PORT` | Runs the human-approval gate end to end (part of `just test`). |
+| `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
 
 ## Milestones
@@ -71,6 +73,13 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       publish on GitHub Releases, tag v0.1.0, add to roc-awesome.
       `just bundle` and `.github/workflows/release.yml` (`docs/release.md`); v0.1.0 is
       published. The roc-awesome entry is left to the maintainer (outside this repo).
+- [x] **M8: contract v0.2.0.** Pin bifrost `v0.2.0` and agent-contract v0.2.0. Human
+      approvals through bifrost's gate (`invoicing approvals`, `just approvals-check`),
+      jobs (`Op.job`, `invoice.totals`, `invoicing jobs`). The whole v0.2.0 suite passes
+      (ten files, `02-jobs.hurl` included).
+- [ ] **M9: next.** Candidates: input `Check`s in the published schemas; cost budgets
+      and `External` effects (bifrost `Route.cost`, `Tx.external`); reproducible bundles
+      across machines; Windows; the roc-awesome entry.
 
 ## Definition of done
 

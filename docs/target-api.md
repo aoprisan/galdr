@@ -78,6 +78,15 @@ each one reports as `path` in a 400 `invalid_input`.
 gives `List(row)`), plus `now` and `idempotency_key`, which the host adds. The working
 example is `examples/invoicing/main.roc`.
 
+Two behaviours come from the declaration and need no code in `decide`:
+
+- **Approvals.** An op whose `effects` include `Money` or `Irreversible` waits for a
+  human. A live call answers 202 `approval_required` with an approval URL, and
+  `<app> approvals approve ID` runs it (agent-contract 2.2).
+- **Jobs.** `Op.job(Op.define({...}))` runs the op in the background. A live call with
+  valid input answers 202 `job_started` with a job URL to poll or stream, and plan mode
+  still answers at once (agent-contract 2.1).
+
 ## 3. The decision
 
 ```roc
