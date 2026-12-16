@@ -1,10 +1,11 @@
 # Coordination with bifrost
 
 galdr's host depends on `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost),
-pinned in `host/build.zig.zon` to commit `65a774b` on branch `claude/galdr-aarch64-zig0170`.
-That branch is bifrost v0.1.0 (`34ce12a` on `claude/sharp-bell-1wjfen`) plus the fixes
-below, proposed in aoprisan/bifrost#2 (base `claude/sharp-bell-1wjfen`). `main` is still
-the initial commit. Status as of 2026-12-16:
+pinned in `host/build.zig.zon` to `ce63a31` on bifrost `main`: the merge of
+aoprisan/bifrost#3, which brought branch `claude/galdr-aarch64-zig0170` (bifrost v0.1.0
+plus the fixes below, tree identical to `65a774b`) into `main`. The fixes were first
+proposed in aoprisan/bifrost#2 (base `claude/sharp-bell-1wjfen`, merged there at
+`93a623d`, before `65a774b`). Status as of 2026-12-16:
 
 ## 1. aarch64 targets do not compile: fixed in `1f68c78`
 
@@ -41,9 +42,11 @@ Galdr passes the pinned agent-contract suite only with these host changes:
 - `next_cursor`, `?fields` and `X-Agent-Budget`;
 - MCP session ids, `_` tool names and the `_meta` idempotency key.
 
-M6 added `Call.now_ns`, the call's clock reading. It is recorded in the replay record and handed back on replay, so galdr's `now` replays exactly (`65a774b`, same PR).
+M6 added `Call.now_ns`, the call's clock reading. It is recorded in the replay record and handed back on replay, so galdr's `now` replays exactly (`65a774b`, merged to `main` in aoprisan/bifrost#3).
 
-## 6. Merge or tag the work branch (open)
+## 6. Merge or tag the work branch: merged to `main` (aoprisan/bifrost#3, `ce63a31`)
 
-A commit on an unmerged branch can disappear if that branch is rebased or deleted. A tag
-(e.g. `v0.0.1`) or a merge to `main` would give galdr a stable pin.
+A commit on an unmerged branch can disappear if that branch is rebased or deleted, so
+galdr pins the merge commit on `main`. A bifrost release tag after v0.1.0 would be a
+nicer pin. `claude/sharp-bell-1wjfen` has further work that overlaps these fixes; galdr
+does not use it.

@@ -2,6 +2,10 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: bifrost is pinned to `ce63a31` on its `main` (aoprisan/bifrost#3), not to
+  a work-branch commit, so the v0.1.0 release depends on merged code. The tree is the
+  one galdr tested at `65a774b`, so the Zig package hash did not change.
+
 - 2026-12-16: M7 release flow. galdr reuses the template's `scripts/bundle.roc`,
   `scripts/sbom.roc` and their `src/Bundle.roc`/`src/Sbom.roc`, run by the template's
   tooling nightly (`roc-stable`, `nightly-2026-10-09-258ab27`) with basic-cli 0.25.0.
