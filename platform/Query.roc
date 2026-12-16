@@ -14,6 +14,7 @@ Query := [
 	All({ key : Str, table : Str }),
 	Mine({ key : Str, table : Str }),
 	FindMine({ key : Str, table : Str, field : Str }),
+	Topics({ key : Str }),
 ].{
 	## Load one row by id, under the key `table`.
 	by_id : Str, Str -> Query
@@ -35,6 +36,12 @@ Query := [
 	find_mine : Str, Str, Str -> Query
 	find_mine = |key, table, field| FindMine({ key, table, field })
 
+	## Load the topics the live-channel connection running the op is subscribed to,
+	## in the order subscribed, under `key` (a `List(Str)`; empty outside a
+	## live-channel op).
+	topics : Str -> Query
+	topics = |key| Topics({ key: key })
+
 	## The query as the host reads it.
 	to_json : Query -> Str
 	to_json = |query|
@@ -49,6 +56,8 @@ Query := [
 				JsonText.object([("kind", JsonText.str("by_caller")), ("key", JsonText.str(key)), ("table", JsonText.str(table))])
 			FindMine({ key, table, field }) =>
 				JsonText.object([("kind", JsonText.str("find_caller")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("field", JsonText.str(field))])
+			Topics({ key }) =>
+				JsonText.object([("kind", JsonText.str("topics")), ("key", JsonText.str(key))])
 		}
 }
 
@@ -56,3 +65,4 @@ expect Query.to_json(Query.by_id("customer", "c1")) == "{\"kind\":\"by_id\",\"ke
 expect Query.to_json(Query.find("by_name", "customer", "name", "Acme")) == "{\"kind\":\"find\",\"key\":\"by_name\",\"table\":\"customer\",\"field\":\"name\",\"value\":\"Acme\"}"
 expect Query.to_json(Query.mine("member")) == "{\"kind\":\"by_caller\",\"key\":\"member\",\"table\":\"member\"}"
 expect Query.to_json(Query.find_mine("notes", "note", "owner")) == "{\"kind\":\"find_caller\",\"key\":\"notes\",\"table\":\"note\",\"field\":\"owner\"}"
+expect Query.to_json(Query.topics("mine")) == "{\"kind\":\"topics\",\"key\":\"mine\"}"

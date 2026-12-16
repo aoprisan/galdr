@@ -53,6 +53,13 @@ pub const OpInfo = struct {
     auth: host.Auth = .none,
     /// What `loaded.request` carries (`Op.context`).
     context: host.Context = .{},
+    /// The op runs on the live channel only (`Op.live_command`, `Op.live_connect`):
+    /// hidden from `/op`, MCP and discovery.
+    live: ?Live = null,
+    /// Which calls keep a trace (`Op.trace`); null: `GALDR_TRACE`.
+    trace: ?host.TraceMode = null,
+
+    pub const Live = struct { command: []const u8, connect: bool };
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -164,6 +171,27 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         }
     }
 
+    if (root.object.get("live")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |lv| {
+            const name = try str(lv, "op");
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.live = .{ .command = try str(lv, "command"), .connect = if (lv.object.get("connect")) |b| b == .bool and b.bool else false };
+            };
+        }
+    }
+
+    if (root.object.get("trace")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |tv| {
+            const name = try str(tv, "op");
+            const mode = std.meta.stringToEnum(host.TraceMode, try str(tv, "mode")) orelse return error.InvalidDescribe;
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.trace = mode;
+            };
+        }
+    }
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -172,14 +200,18 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         no_auto = out;
     }
 
+    // Live-channel ops are not in the published contract.
+    var public: std.ArrayList(host.Descriptor) = .empty;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     aw.writer.writeAll("[") catch return error.OutOfMemory;
-    for (ops, 0..) |op, i| {
-        if (i > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
+    for (ops, descs) |op, desc| {
+        if (op.live != null) continue;
+        if (public.items.len > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
+        try public.append(gpa, desc);
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = descs, .sources = srcs };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs };
 }
 
 /// Parse the `http` list of `roc_describe` (`Op.http`) into the ops' bindings, and
@@ -359,6 +391,8 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .http = op.http,
         .auth = op.auth,
         .context = op.context,
+        .live = op.live != null,
+        .trace = op.trace,
     };
     if (app.sources.len == 0) return route_table[0..app.ops.len];
     // `/_agent/sources/{name}`: a REST-only route (hidden from `/op` and MCP).
@@ -516,6 +550,18 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             try c.tx.notify(if (to.len == 0) null else to, message);
             continue;
         }
+        if (std.mem.eql(u8, kind, "subscribe")) {
+            try c.tx.subscribe(strField(e, "topic").?);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "unsubscribe")) {
+            _ = c.tx.unsubscribe(strField(e, "topic").?);
+            continue;
+        }
+        if (std.mem.eql(u8, kind, "reply")) {
+            c.tx.reply(try std.json.Stringify.valueAlloc(arena, field(e, "message").?, .{}));
+            continue;
+        }
         if (std.mem.eql(u8, kind, "revoke")) {
             try c.tx.revokeCredentials(strField(e, "subject").?);
             continue;
@@ -580,9 +626,15 @@ pub fn writeQueries(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, q
     for (queries) |q| {
         const kind = strField(q, "kind") orelse return internal("query without kind", false);
         const key = strField(q, "key") orelse return internal("query without key", false);
-        const table = strField(q, "table") orelse return internal("query without table", false);
         writeJsonStr(w, key) catch return error.OutOfMemory;
         w.writeByte(':') catch return error.OutOfMemory;
+        if (std.mem.eql(u8, kind, "topics")) {
+            // The live-channel connection's topics (empty outside a live-channel op).
+            const topics = try tx.topics();
+            w.print("{f},", .{std.json.fmt(topics, .{})}) catch return error.OutOfMemory;
+            continue;
+        }
+        const table = strField(q, "table") orelse return internal("query without table", false);
         if (std.mem.eql(u8, kind, "by_id") or std.mem.eql(u8, kind, "by_caller")) {
             const id = if (kind.len == "by_caller".len) caller else strField(q, "id") orelse return internal("by_id query without id", false);
             if (if (id.len == 0) null else try tx.get(table, id)) |body| {
@@ -631,6 +683,16 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
     if (effects != .array) return .{ .outcome = .{ .err = internal("decision effects is not a list", false) } };
     for (effects.array.items) |e| {
         const kind = strField(e, "kind") orelse return .{ .outcome = .{ .err = internal("effect without kind", false) } };
+        if (isLiveEffect(kind)) {
+            if (op.live == null) {
+                var p = internal("a live-channel effect returned by an op off the live channel", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; subscribe, unsubscribe and reply are for live-channel ops (Op.live_command, Op.live_connect) (rule live-effects)", .{ op.name, kind });
+                return .{ .outcome = .{ .err = p } };
+            }
+            if (std.mem.eql(u8, kind, "reply") and field(e, "message") == null or !std.mem.eql(u8, kind, "reply") and strField(e, "topic") == null)
+                return .{ .outcome = .{ .err = internal("live effect without topic or message", false) } };
+            continue;
+        }
         if (isSourceEffect(kind)) {
             var p = internal("a source effect returned by an op", false);
             p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; put, remove and send are for sources (rule source-effects): use insert, update and delete in ops", .{ op.name, kind });
@@ -701,6 +763,11 @@ fn missingRecord(arena: std.mem.Allocator, op: *const OpInfo, verb: []const u8, 
     var p = internal("write to a record that does not exist", false);
     p.detail = try std.fmt.allocPrint(arena, "\"{s}\" tried to {s} {s} {s}, which does not exist; load it with Query.by_id and handle NotFound", .{ op.name, verb, table, id });
     return p;
+}
+
+/// Effects only a live-channel op may return (rule live-effects).
+pub fn isLiveEffect(kind: []const u8) bool {
+    return std.mem.eql(u8, kind, "subscribe") or std.mem.eql(u8, kind, "unsubscribe") or std.mem.eql(u8, kind, "reply");
 }
 
 /// Effects only a source may return (rule source-effects).

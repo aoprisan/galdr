@@ -44,6 +44,8 @@ describe_for_host = |{}|
 			("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
 			("http", JsonText.array(ops.keep_oks(Op.http_json))),
 			("context", JsonText.array(ops.keep_oks(Op.context_json))),
+			("live", JsonText.array(ops.keep_oks(Op.live_json))),
+			("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
 			("sources", JsonText.array(sources.map(Source.descriptor))),
 			("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
 		],

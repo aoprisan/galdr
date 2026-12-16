@@ -17,6 +17,9 @@ Op := {
 	next_ops : List(Str),
 	http : { method : Str, path : Str, status : U16, location : Str, key_optional : Bool, errors : List({ code : Str, status : U16 }), body : Str, body_field : Str, max_body : U64 },
 	context : { request : Bool, presence : Bool },
+	live : { command : Str, connect : Bool },
+	read_only : Bool,
+	trace : Str,
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -88,6 +91,9 @@ Op := {
 			next_ops: next.map(|n| n.op),
 			http: no_http,
 			context: { request: Bool.False, presence: Bool.False },
+			live: { command: "", connect: Bool.False },
+			read_only: !writes,
+			trace: "",
 			load: |input_json|
 				match Codec.parse(input_json) {
 					Ok(input) =>
@@ -226,6 +232,56 @@ Op := {
 	presence : Op -> Op
 	presence = |op| { ..op, context: { ..op.context, presence: Bool.True } }
 
+	## Run the op on the live channel (`GALDR_LIVE_PATH`) when a client sends a text
+	## frame `{"op": "<command>", ...}`; the rest of the frame is the op's input:
+	## `Op.live_command(op, "subscribe")`. A command is read-only (`effects: [Read]`)
+	## and reached only on the live channel (no `Op.http`; not in `/op`, MCP or
+	## discovery) (rule live-op-read-only). It sees the connection: `Query.topics`,
+	## and the effects `Effect.subscribe`, `unsubscribe` and `reply`.
+	live_command : Op, Str -> Op
+	live_command = |op, command| { ..op, live: { ..op.live, command } }
+
+	## Run the op when a live-channel connection opens, with the query string's
+	## parameters as its input, all strings (`?symbols=AAPL,SPY` ->
+	## `{"symbols":"AAPL,SPY"}`). Read-only like a command (rule live-op-read-only);
+	## at most one op per app.
+	live_connect : Op -> Op
+	live_connect = |op| { ..op, live: { ..op.live, connect: Bool.True } }
+
+	## Which of the op's calls keep a trace at `/_agent/trace/{id}`, overriding
+	## `GALDR_TRACE`: `All`, `Writes` (calls that applied effects) or `Errors`.
+	## Quiet a hot read with `Errors`; a dropped trace answers 404 `trace_not_kept`.
+	trace : Op, [All, Writes, Errors] -> Op
+	trace = |op, mode|
+		{
+			..op,
+			trace: match mode {
+				All => "all"
+				Writes => "writes"
+				Errors => "errors"
+			},
+		}
+
+	## The op's trace mode as JSON for the host, or `None` when it keeps the default.
+	trace_json : Op -> Try(Str, [None])
+	trace_json = |op|
+		if op.trace.is_empty()
+			Err(None)
+		else
+			Ok(JsonText.object([("op", JsonText.str(op.name)), ("mode", JsonText.str(op.trace))]))
+
+	## Whether the op runs on the live channel only (`live_command`, `live_connect`).
+	is_live : Op -> Bool
+	is_live = |op| !op.live.command.is_empty() or op.live.connect
+
+	## The op's live-channel role as JSON for the host, or `None` when it has none.
+	live_json : Op -> Try(Str, [None])
+	live_json = |op|
+		if is_live(op)
+			Ok(JsonText.object([("op", JsonText.str(op.name)), ("command", JsonText.str(op.live.command)), ("connect", bool_json(op.live.connect))]))
+		else
+			Err(None)
+
 	## The op's request context as JSON for the host, or `None` when it wants none.
 	context_json : Op -> Try(Str, [None])
 	context_json = |op|
@@ -289,7 +345,23 @@ Op := {
 			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
 		)
 		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty() or !op.http.body.is_empty() or op.http.max_body != 0)).map(|op| "${op.name}: http_status, http_location, http_key_optional, http_error, http_body and http_max_body need Op.http first")
-		List.concat(List.concat(List.concat(own, dupes), unknown), unbound)
+		live = ops.keep_if(is_live)
+		live_problems = live.fold(
+			[],
+			|acc, op|
+				List.concat(
+					acc,
+					[
+						if op.read_only [] else ["${op.name}: a live-channel op only reads; declare effects: [Read] (rule live-op-read-only)"],
+						if op.http.method.is_empty() [] else ["${op.name}: a live-channel op is reached only on the live channel; drop Op.http (rule live-op-read-only)"],
+					].fold([], List.concat),
+				),
+		)
+		commands = live.map(|op| op.live.command).keep_if(|c| !c.is_empty())
+		live_dupes = commands.keep_if(|c| commands.keep_if(|d| d == c).len() > 1).map(|c| "live command ${c}: named by more than one op")
+		connects = live.keep_if(|op| op.live.connect)
+		connect_dupes = if connects.len() > 1 ["live_connect: more than one op (${Str.join_with(connects.map(|op| op.name), ", ")})"] else []
+		[own, dupes, unknown, unbound, live_problems, live_dupes, connect_dupes].fold([], List.concat)
 	}
 }
 
@@ -420,3 +492,11 @@ expect {
 	op = Op.http_max_body(Op.http_body(Op.http(test_op("thing.put", [Write], KeyRequired, []), Put, "/things/{id}/photo"), Raw("photo")), 1000)
 	Op.http_json(op) == Ok("{\"op\":\"thing.put\",\"method\":\"PUT\",\"path\":\"/things/{id}/photo\",\"status\":0,\"location\":\"\",\"key\":\"required\",\"errors\":[],\"body\":\"raw\",\"body_field\":\"photo\",\"max_body\":1000}")
 }
+expect Op.live_json(Op.live_command(test_op("quotes.subscribe", [Read], None, []), "subscribe")) == Ok("{\"op\":\"quotes.subscribe\",\"command\":\"subscribe\",\"connect\":false}")
+expect Op.live_json(test_op("thing.get", [Read], None, [])) == Err(None)
+expect Op.check([Op.live_connect(test_op("quotes.hello", [Read], None, []))]) == []
+expect Op.check([Op.live_command(test_op("thing.make", [Write], KeyRequired, []), "make")]) == ["thing.make: a live-channel op only reads; declare effects: [Read] (rule live-op-read-only)"]
+expect Op.check([Op.live_connect(test_op("a.b", [Read], None, [])), Op.live_connect(test_op("a.c", [Read], None, []))]) == ["live_connect: more than one op (a.b, a.c)"]
+expect Op.check([Op.live_command(test_op("a.b", [Read], None, []), "x"), Op.live_command(test_op("a.c", [Read], None, []), "x")]) == ["live command x: named by more than one op", "live command x: named by more than one op"]
+expect Op.trace_json(Op.trace(test_op("quote.get", [Read], None, []), Errors)) == Ok("{\"op\":\"quote.get\",\"mode\":\"errors\"}")
+expect Op.trace_json(test_op("quote.get", [Read], None, [])) == Err(None)

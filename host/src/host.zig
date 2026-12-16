@@ -257,12 +257,30 @@ fn serve() c_int {
         .cors = if (getenv("GALDR_CORS_ORIGINS")) |text| .{ .origins = splitList(arena, text) catch return 1 } else null,
         // GALDR_LIVE_PATH: serve the live channel (WebSocket, `Effect.notify`) there;
         // GALDR_LIVE_AUTH requires a credential, GALDR_LIVE_PRESENCE sends hello/online.
+        // GALDR_LIVE_THROTTLE_MS: per connection and publish key, at most one message
+        // per window (the newest wins); GALDR_LIVE_MAX_CONNECTIONS: 503 `live_full`
+        // past it. Live-channel ops become its commands and its on-connect op.
         .live = if (getenv("GALDR_LIVE_PATH")) |path| .{
             .path = path,
             .auth = getenv("GALDR_LIVE_AUTH") != null,
             .presence = getenv("GALDR_LIVE_PRESENCE") != null,
+            .commands = liveCommands(arena, described) catch return 1,
+            .on_connect = for (described.ops) |op| (if (op.live) |l| (if (l.connect) break op.name)) else null,
+            .throttle_ms = envNumber(u32, "GALDR_LIVE_THROTTLE_MS") orelse return 2,
+            .max_connections = envNumber(u32, "GALDR_LIVE_MAX_CONNECTIONS") orelse return 2,
         } else null,
         .max_body = max_body,
+        // GALDR_TRACE: which calls keep a trace (all, writes, errors); `Op.trace` per op.
+        .trace = if (getenv("GALDR_TRACE")) |text| std.meta.stringToEnum(bifrost_host.TraceMode, text) orelse {
+            std.log.err("galdr: GALDR_TRACE must be all, writes or errors, got \"{s}\"", .{text});
+            return 2;
+        } else .all,
+        // GALDR_NOT_FOUND=rest: unbound paths answer a REST problem (a string `error`)
+        // instead of the agent envelope (`agent`, the default).
+        .not_found = if (getenv("GALDR_NOT_FOUND")) |text| std.meta.stringToEnum(bifrost_host.NotFound, text) orelse {
+            std.log.err("galdr: GALDR_NOT_FOUND must be agent or rest, got \"{s}\"", .{text});
+            return 2;
+        } else .agent,
         // GALDR_CONTEXT_HEADERS: request headers ops with `Op.context` see.
         .context_headers = if (getenv("GALDR_CONTEXT_HEADERS")) |text| splitList(arena, text) catch return 1 else &.{},
         // GALDR_TRUSTED_PROXIES: addresses whose X-Forwarded-For is believed.
@@ -283,6 +301,10 @@ fn serve() c_int {
     var shutdown: bifrost_host.Shutdown = .{};
     bifrost_host.handleSignals(&shutdown);
     options.shutdown = &shutdown;
+    if (options.live == null) for (described.ops) |op| if (op.live != null) {
+        std.log.warn("galdr: {s} runs on the live channel, which is off: set GALDR_LIVE_PATH", .{op.name});
+        break;
+    };
     if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
     const app: bifrost_host.App = .{
         .io = io,
@@ -302,6 +324,24 @@ fn serve() c_int {
         return 1;
     };
     return 0;
+}
+
+/// The live channel's commands: each `Op.live_command`.
+fn liveCommands(arena: std.mem.Allocator, described: galdr.App) error{OutOfMemory}![]const bifrost_host.live.Command {
+    var out: std.ArrayList(bifrost_host.live.Command) = .empty;
+    for (described.ops) |op| if (op.live) |l| if (l.command.len > 0)
+        try out.append(arena, .{ .name = l.command, .op = op.name });
+    return out.items;
+}
+
+/// A whole-number environment variable, 0 when unset; null (after logging) when it
+/// is not a number.
+fn envNumber(comptime T: type, comptime name: [:0]const u8) ?T {
+    const text = getenv(name) orelse return 0;
+    return std.fmt.parseInt(T, text, 10) catch {
+        std.log.err("galdr: {s} must be a whole number, got \"{s}\"", .{ name, text });
+        return null;
+    };
 }
 
 /// `a, b ,c` -> `{"a", "b", "c"}`.

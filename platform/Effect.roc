@@ -18,6 +18,9 @@ Effect := [
 	Remove({ table : Str, id : Str }),
 	Publish({ topic : Str, key : Str, message : Str }),
 	Send({ source : Str, message : Str }),
+	Subscribe({ topic : Str }),
+	Unsubscribe({ topic : Str }),
+	Reply({ message : Str }),
 ].{
 	## Insert a row. `row` is any record; it is stored as its JSON encoding.
 	insert = |table, id, row| Insert({ table, id, fields: Json.to_str(row) })
@@ -76,6 +79,20 @@ Effect := [
 	## to an MQTT topic). From sources only.
 	send = |source, message| Send({ source, message: Json.to_str(message) })
 
+	## Subscribe the connection a live-channel command runs for (`Op.live_command`,
+	## `Op.live_connect`) to `topic`: it then gets what `publish` sends there. Only in
+	## live-channel ops (rule live-effects); applied at once.
+	subscribe : Str -> Effect
+	subscribe = |topic| Subscribe({ topic: topic })
+
+	## Unsubscribe the command's connection from `topic`. Live-channel ops only.
+	unsubscribe : Str -> Effect
+	unsubscribe = |topic| Unsubscribe({ topic: topic })
+
+	## Send `message` (any record) to the command's connection alone, at once (an
+	## answer: the list of its topics, an error). Live-channel ops only.
+	reply = |message| Reply({ message: Json.to_str(message) })
+
 	## The kind of effect, as the host names it.
 	kind : Effect -> Str
 	kind = |effect|
@@ -92,6 +109,9 @@ Effect := [
 			Remove(_) => "remove"
 			Publish(_) => "publish"
 			Send(_) => "send"
+			Subscribe(_) => "subscribe"
+			Unsubscribe(_) => "unsubscribe"
+			Reply(_) => "reply"
 		}
 
 	## Whether a source may return the effect (rule source-effects).
@@ -108,7 +128,9 @@ Effect := [
 
 	## The effect class an op must declare to return this effect. `Feed` effects
 	## (`put`, `remove`, `send`) are for sources; no op can declare them.
-	class : Effect -> [Write, External, Money, Feed]
+	## `Live` effects (`subscribe`, `unsubscribe`, `reply`) need no declared class: they
+	## are for live-channel ops, which only read.
+	class : Effect -> [Write, External, Money, Feed, Live]
 	class = |effect|
 		match effect {
 			Insert(_) => Write
@@ -123,6 +145,9 @@ Effect := [
 			Remove(_) => Feed
 			Publish(_) => Write
 			Send(_) => Feed
+			Subscribe(_) => Live
+			Unsubscribe(_) => Live
+			Reply(_) => Live
 		}
 
 	## The effect as the host reads it.
@@ -153,6 +178,12 @@ Effect := [
 				JsonText.object([("kind", JsonText.str("publish")), ("topic", JsonText.str(topic)), ("key", JsonText.str(key)), ("message", message)])
 			Send({ source, message }) =>
 				JsonText.object([("kind", JsonText.str("send")), ("source", JsonText.str(source)), ("message", message)])
+			Subscribe({ topic: topic }) =>
+				JsonText.object([("kind", JsonText.str("subscribe")), ("topic", JsonText.str(topic))])
+			Unsubscribe({ topic: topic }) =>
+				JsonText.object([("kind", JsonText.str("unsubscribe")), ("topic", JsonText.str(topic))])
+			Reply({ message }) =>
+				JsonText.object([("kind", JsonText.str("reply")), ("message", message)])
 		}
 }
 
@@ -170,3 +201,6 @@ expect Effect.to_json(Effect.send("sink", { topic: "q/A" })) == "{\"kind\":\"sen
 expect Effect.class(Effect.put("quote", "A", { a: 1.U64 })) == Feed
 expect Effect.for_source(Effect.publish("", "", { type: "status" }))
 expect !Effect.for_source(Effect.insert("t", "i", { a: 1.U64 }))
+expect Effect.to_json(Effect.subscribe("quote:AAPL")) == "{\"kind\":\"subscribe\",\"topic\":\"quote:AAPL\"}"
+expect Effect.to_json(Effect.reply({ type: "topics" })) == "{\"kind\":\"reply\",\"message\":{\"type\":\"topics\"}}"
+expect Effect.class(Effect.unsubscribe("q")) == Live
