@@ -480,3 +480,5 @@ expect {
 	Op.decide(op_named("invoice.send"), "{\"invoice_id\":\"inv_1\",\"to\":\"a@b.c\"}", unsent) == "{\"ok\":false,\"error\":{\"code\":\"not_issued\",\"detail\":null}}"
 }
 expect Op.load(op_named("invoice.send"), "{\"invoice_id\":\"inv_1\",\"to\":\"ab\"}").contains("\"path\":\"/to\"")
+expect Op.descriptor(op_named("invoice.send")).contains("\"to\":{\"type\":\"string\",\"minLength\":3,\"maxLength\":200}")
+expect Op.descriptor(op_named("invoice.create")).contains("\"lines\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":100,")

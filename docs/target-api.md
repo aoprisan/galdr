@@ -143,3 +143,9 @@ Op modifiers wrap `Op.define`: `Op.job` (run in the background), `Op.cost(op, un
 5. **Pagination.** *Resolved (M5).* `Page.of(rows, id_of, cursor, limit)` returns `rows`
    and `next_cursor`. Return `next_cursor : Str` at the top of the output (`""` on the
    last page), and the host moves it into the envelope.
+6. **Checks in schemas.** *Resolved (M10).* Each `Check` carries its JSON Schema keywords
+   (`length` → `minLength`/`maxLength`, `range` → `minimum`/`maximum`, `at_least` →
+   `minimum`, `items` → `minItems`/`maxItems`, `one_of` → `enum`). `Op.define` runs the
+   op's `checks` on a sample input (every optional field present, one item per list) and
+   writes the keywords into the input schema at each check's path; a path into a list
+   names its item as `/0` (`/lines/0/description` → the items schema).

@@ -34,7 +34,13 @@ Op := {
 	## - `next`: per error, ops that help fix it.
 	define = |decl| {
 		same_types(decl.checks, decl.load, decl.decide, decl.errors, decl.next)
-		input_schema = Codec.schema_of_arg(decl.load)
+		# The checks, run on a sample input, put their limits into the input schema.
+		check_keywords =
+			match Codec.sample_of_arg(decl.load) {
+				Ok(sample) => Check.schema_keywords((decl.checks)(sample))
+				Err(_) => []
+			}
+		input_schema = Codec.schema_of_arg(decl.load, check_keywords)
 		output_schema = Codec.schema_of_output(decl.decide)
 		error_names = decl.errors.map(|e| JsonText.tag(Json.to_str(e)).name)
 		next = decl.next.map(|n| { code: JsonText.snake_case(JsonText.tag(Json.to_str(n.error)).name), name: JsonText.tag(Json.to_str(n.error)).name, op: n.op, why: n.why })

@@ -17,6 +17,8 @@ Codec := [].{
 	## `bytes`/`pos`: the input (Parse). `out`: the schema so far (Schema).
 	## `open`: per open list or record, items or fields seen. `path`: JSON Pointer parts.
 	## `lenient`: skip unknown record fields instead of rejecting them (loaded data only).
+	## `rules`: in Schema mode, extra keywords for the value at each JSON Pointer (from
+	## the op's checks, `Check.schema_keywords`).
 	## Schema mode finds optional fields by probing: `fields` collects every record field's
 	## pointer, a probe leaves out the field at `omit`, and `optional` lists the pointers
 	## whose probe still parsed (see `schema_text`).
@@ -31,6 +33,7 @@ Codec := [].{
 		omit : Str,
 		optional : List(Str),
 		fields : List(Str),
+		rules : List({ pointer : Str, keywords : List((Str, Str)) }),
 	}
 
 	Format := [Default].{
@@ -45,14 +48,14 @@ Codec := [].{
 		parse_str : Format, State -> Try({ value : Str, rest : State }, Err)
 		parse_str = |_, s|
 			match s.mode {
-				Schema => Ok({ value: "", rest: emit(s, "{\"type\":\"string\"}") })
+				Schema => Ok({ value: "", rest: leaf(s, "\"type\":\"string\"", []) })
 				Parse => read_string(ws(s))
 			}
 
 		parse_bool : Format, State -> Try({ value : Bool, rest : State }, Err)
 		parse_bool = |_, s|
 			match s.mode {
-				Schema => Ok({ value: Bool.False, rest: emit(s, "{\"type\":\"boolean\"}") })
+				Schema => Ok({ value: Bool.False, rest: leaf(s, "\"type\":\"boolean\"", []) })
 				Parse => {
 					t = ws(s)
 					match literal(t, "true") {
@@ -69,97 +72,97 @@ Codec := [].{
 		parse_u8 : Format, State -> Try({ value : U8, rest : State }, Err)
 		parse_u8 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\",\"minimum\":0}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", [("minimum", "0")]) })
 				Parse => number(s, "an unsigned integer", Bool.True, U8.from_str)
 			}
 
 		parse_u16 : Format, State -> Try({ value : U16, rest : State }, Err)
 		parse_u16 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\",\"minimum\":0}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", [("minimum", "0")]) })
 				Parse => number(s, "an unsigned integer", Bool.True, U16.from_str)
 			}
 
 		parse_u32 : Format, State -> Try({ value : U32, rest : State }, Err)
 		parse_u32 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\",\"minimum\":0}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", [("minimum", "0")]) })
 				Parse => number(s, "an unsigned integer", Bool.True, U32.from_str)
 			}
 
 		parse_u64 : Format, State -> Try({ value : U64, rest : State }, Err)
 		parse_u64 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\",\"minimum\":0}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", [("minimum", "0")]) })
 				Parse => number(s, "an unsigned integer", Bool.True, U64.from_str)
 			}
 
 		parse_u128 : Format, State -> Try({ value : U128, rest : State }, Err)
 		parse_u128 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\",\"minimum\":0}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", [("minimum", "0")]) })
 				Parse => number(s, "an unsigned integer", Bool.True, U128.from_str)
 			}
 
 		parse_i8 : Format, State -> Try({ value : I8, rest : State }, Err)
 		parse_i8 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", []) })
 				Parse => number(s, "an integer", Bool.True, I8.from_str)
 			}
 
 		parse_i16 : Format, State -> Try({ value : I16, rest : State }, Err)
 		parse_i16 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", []) })
 				Parse => number(s, "an integer", Bool.True, I16.from_str)
 			}
 
 		parse_i32 : Format, State -> Try({ value : I32, rest : State }, Err)
 		parse_i32 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", []) })
 				Parse => number(s, "an integer", Bool.True, I32.from_str)
 			}
 
 		parse_i64 : Format, State -> Try({ value : I64, rest : State }, Err)
 		parse_i64 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", []) })
 				Parse => number(s, "an integer", Bool.True, I64.from_str)
 			}
 
 		parse_i128 : Format, State -> Try({ value : I128, rest : State }, Err)
 		parse_i128 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"integer\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"integer\"", []) })
 				Parse => number(s, "an integer", Bool.True, I128.from_str)
 			}
 
 		parse_dec : Format, State -> Try({ value : Dec, rest : State }, Err)
 		parse_dec = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"number\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"number\"", []) })
 				Parse => number(s, "a number", Bool.False, Dec.from_str)
 			}
 
 		parse_f32 : Format, State -> Try({ value : F32, rest : State }, Err)
 		parse_f32 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"number\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"number\"", []) })
 				Parse => number(s, "a number", Bool.False, F32.from_str)
 			}
 
 		parse_f64 : Format, State -> Try({ value : F64, rest : State }, Err)
 		parse_f64 = |_, s|
 			match s.mode {
-				Schema => Ok({ value: 0, rest: emit(s, "{\"type\":\"number\"}") })
+				Schema => Ok({ value: 0, rest: leaf(s, "\"type\":\"number\"", []) })
 				Parse => number(s, "a number", Bool.False, F64.from_str)
 			}
 		parse_list_start : Format, State -> Try([Counted({ len : U64, rest : State }), Uncounted(State)], Err)
 		parse_list_start = |_, s|
 			match s.mode {
-				Schema => Ok(Uncounted(push(emit(s, "{\"type\":\"array\",\"items\":"))))
+				Schema => Ok(Uncounted(push(emit(s, "{\"type\":\"array\"${keywords_text(s, [])},\"items\":"))))
 				Parse => {
 					t = ws(s)
 					if peek(t) == '[' Ok(Uncounted(push(advance(t)))) else Err(fail(t, "expected an array"))
@@ -170,7 +173,8 @@ Codec := [].{
 		parse_list_next = |_, s|
 			match s.mode {
 				# One item stands for all items: emit its schema once, then close the array.
-				Schema => if top(s) == 0 Ok(Item(bump(s))) else Ok(Done(pop(emit(s, "}"))))
+				# The item's pointer ends in `/0`, as a check on a one-item list names it.
+				Schema => if top(s) == 0 Ok(Item(bump(set_path(s, "0")))) else Ok(Done(pop(emit(s, "}"))))
 				Parse => {
 					t = ws(s)
 					if peek(t) == ']' Ok(Done(pop(advance(t)))) else Ok(Item(bump(set_path(t, top(t).to_str()))))
@@ -352,35 +356,64 @@ Codec := [].{
 		if end.pos < end.bytes.len() Err(fail(end, "unexpected text after the value")) else Ok(parsed.value)
 	}
 
-	## The JSON Schema of the argument type of `f`. `f` is never called.
-	schema_of_arg : (a -> _b) -> Try(Str, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
-	schema_of_arg = |_f| {
+	## The JSON Schema of the argument type of `f`, with `rules` (extra keywords by
+	## JSON Pointer) written into it. `f` is never called.
+	schema_of_arg : (a -> _b), List({ pointer : Str, keywords : List((Str, Str)) }) -> Try(Str, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
+	schema_of_arg = |_f, rules| {
 		Value : a
-		schema_text(Value.parser_for(Format.Default))
+		schema_text(Value.parser_for(Format.Default), rules)
+	}
+
+	## A sample of the argument type of `f`: every optional field present, every list
+	## with one item, strings empty, numbers 0. Running an op's checks on it names
+	## every check, so their keywords can go into the schema. `f` is never called.
+	sample_of_arg : (a -> _b) -> Try(a, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
+	sample_of_arg = |_f| {
+		Value : a
+		Ok(Value.parser_for(Format.Default)(start(Schema, ""))?.value)
 	}
 
 	## The JSON Schema of the `output` type that `f` decides. `f` is never called.
 	schema_of_output : (_a, _b -> Try({ output : o, effects : _e }, _err)) -> Try(Str, Err) where [o.parser_for : Format -> (State -> Try({ value : o, rest : State }, Err))]
 	schema_of_output = |_f| {
 		Value : o
-		schema_text(Value.parser_for(Format.Default))
+		schema_text(Value.parser_for(Format.Default), [])
 	}
 }
 
 start : [Parse, Schema], Str -> Codec.State
-start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [], omit: "", optional: [], fields: [] }
+start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [], omit: "", optional: [], fields: [], rules: [] }
 
 ## The JSON Schema a derived parser describes. A first pass lists the record fields;
 ## a field is optional when the parser still succeeds with that field left out (a
 ## required one makes the driver call `missing_field`); the last pass writes `required`
 ## without the optional ones.
-schema_text : (Codec.State -> Try({ value : _a, rest : Codec.State }, Codec.Err)) -> Try(Str, Codec.Err)
-schema_text = |parser| {
-	first = parser(start(Schema, ""))?
-	optional = first.rest.fields.keep_if(|pointer| parser({ ..start(Schema, ""), omit: pointer }).is_ok())
-	final = parser({ ..start(Schema, ""), optional })?
+schema_text : (Codec.State -> Try({ value : _a, rest : Codec.State }, Codec.Err)), List({ pointer : Str, keywords : List((Str, Str)) }) -> Try(Str, Codec.Err)
+schema_text = |parser, rules| {
+	blank = { ..start(Schema, ""), rules }
+	first = parser(blank)?
+	optional = first.rest.fields.keep_if(|pointer| parser({ ..blank, omit: pointer }).is_ok())
+	final = parser({ ..blank, optional })?
 	Ok(final.rest.out)
 }
+
+## A scalar's schema: `{type, defaults..., rules...}`. A rule replaces a default with the
+## same keyword (a check's `minimum` over an unsigned type's `0`).
+leaf : Codec.State, Str, List((Str, Str)) -> Codec.State
+leaf = |s, type_keyword, defaults| emit(s, "{${type_keyword}${keywords_text(s, defaults)}}")
+
+## `,"key":value` for each default and each rule at the current value's pointer.
+keywords_text : Codec.State, List((Str, Str)) -> Str
+keywords_text = |s, defaults| {
+	pointer = value_pointer(s)
+	ruled = s.rules.keep_if(|r| r.pointer == pointer).fold([], |acc, r| acc.concat(r.keywords))
+	kept = defaults.keep_if(|(key, _)| !ruled.any(|(k, _)| k == key))
+	kept.concat(ruled).map(|(key, value)| ",${Json.to_str(key)}:${value}").fold("", Str.concat)
+}
+
+## The JSON Pointer of the value being read.
+value_pointer : Codec.State -> Str
+value_pointer = |s| s.path.keep_if(|p| !p.is_empty()).map(|p| "/${escape_pointer(p)}").fold("", Str.concat)
 
 ## The pointer of field `name` in the record being read (the record's own part is last).
 field_pointer : Codec.State, Str -> Str
@@ -585,7 +618,7 @@ In : { customer_id : Str, lines : List(Line), paid : Bool }
 expect {
 	f : In -> Str
 	f = |input| input.customer_id
-	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"customer_id\":{\"type\":\"string\"},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"amount_cents\":{\"type\":\"integer\",\"minimum\":0},\"description\":{\"type\":\"string\"}},\"required\":[\"amount_cents\",\"description\"]}},\"paid\":{\"type\":\"boolean\"}},\"required\":[\"customer_id\",\"lines\",\"paid\"]}")
+	Codec.schema_of_arg(f, []) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"customer_id\":{\"type\":\"string\"},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"amount_cents\":{\"type\":\"integer\",\"minimum\":0},\"description\":{\"type\":\"string\"}},\"required\":[\"amount_cents\",\"description\"]}},\"paid\":{\"type\":\"boolean\"}},\"required\":[\"customer_id\",\"lines\",\"paid\"]}")
 }
 
 expect {
@@ -675,14 +708,14 @@ expect {
 expect {
 	f : { query : Str, limit ?: U64, lines : List({ a : Str, b ?: Str }) } -> {}
 	f = |_| {}
-	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":0},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"string\"},\"b\":{\"type\":\"string\"}},\"required\":[\"a\"]}},\"query\":{\"type\":\"string\"}},\"required\":[\"lines\",\"query\"]}")
+	Codec.schema_of_arg(f, []) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":0},\"lines\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"string\"},\"b\":{\"type\":\"string\"}},\"required\":[\"a\"]}},\"query\":{\"type\":\"string\"}},\"required\":[\"lines\",\"query\"]}")
 }
 
 expect {
 	# Same field name in two nested records: each keeps its own optionality.
 	f : { a : { x : Str }, b : { x ?: Str } } -> {}
 	f = |_| {}
-	Codec.schema_of_arg(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[\"x\"]},\"b\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[]}},\"required\":[\"a\",\"b\"]}")
+	Codec.schema_of_arg(f, []) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"a\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[\"x\"]},\"b\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"x\":{\"type\":\"string\"}},\"required\":[]}},\"required\":[\"a\",\"b\"]}")
 }
 
 expect {
@@ -690,4 +723,25 @@ expect {
 	f : I64, {} -> Try({ output : { name : { untrusted : Str } }, effects : List(Str) }, [Nope])
 	f = |_, _| Err(Nope)
 	Codec.schema_of_output(f) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"untrusted\":{\"type\":\"string\"}},\"required\":[\"untrusted\"],\"x-untrusted\":true}},\"required\":[\"name\"]}")
+}
+
+expect {
+	f : { name : Str, limit ?: U64, lines : List({ amount_cents : U64 }) } -> {}
+	f = |_| {}
+	rules = [
+		{ pointer: "/name", keywords: [("minLength", "1"), ("maxLength", "200")] },
+		{ pointer: "/limit", keywords: [("minimum", "1"), ("maximum", "50")] },
+		{ pointer: "/lines", keywords: [("minItems", "1"), ("maxItems", "100")] },
+		{ pointer: "/lines/0/amount_cents", keywords: [("minimum", "1")] },
+	]
+	Codec.schema_of_arg(f, rules) == Ok("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":50},\"lines\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":100,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"amount_cents\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"amount_cents\"]}},\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200}},\"required\":[\"lines\",\"name\"]}")
+}
+
+expect {
+	f : { name : Str, limit ?: U64, lines : List({ a : Str }) } -> {}
+	f = |_| {}
+	match Codec.sample_of_arg(f) {
+		Ok(sample) => sample.name == "" and sample.?limit == Ok(0) and sample.lines.len() == 1
+		Err(_) => Bool.False
+	}
 }
