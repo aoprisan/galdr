@@ -1,9 +1,10 @@
 # Coordination with bifrost
 
 galdr's host depends on `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost),
-pinned in `host/build.zig.zon` to `ce63a31` on bifrost `main`: the merge of
-aoprisan/bifrost#3, which brought branch `claude/galdr-aarch64-zig0170` (bifrost v0.1.0
-plus the fixes below, tree identical to `65a774b`) into `main`. The fixes were first
+pinned in `host/build.zig.zon` to tag `v0.1.1` (`9051a4e`). That tag contains
+aoprisan/bifrost#3 (`ce63a31`), which brought branch `claude/galdr-aarch64-zig0170`
+(bifrost v0.1.0 plus the fixes below) into `main`, and the work merged later from
+`claude/sharp-bell-1wjfen` (aoprisan/bifrost#6). The fixes were first
 proposed in aoprisan/bifrost#2 (base `claude/sharp-bell-1wjfen`, merged there at
 `93a623d`, before `65a774b`). Status as of 2026-12-16:
 
@@ -44,9 +45,11 @@ Galdr passes the pinned agent-contract suite only with these host changes:
 
 M6 added `Call.now_ns`, the call's clock reading. It is recorded in the replay record and handed back on replay, so galdr's `now` replays exactly (`65a774b`, merged to `main` in aoprisan/bifrost#3).
 
-## 6. Merge or tag the work branch: merged to `main` (aoprisan/bifrost#3, `ce63a31`)
+## 6. Merge or tag the work branch: done, tag `v0.1.1`
 
-A commit on an unmerged branch can disappear if that branch is rebased or deleted, so
-galdr pins the merge commit on `main`. A bifrost release tag after v0.1.0 would be a
-nicer pin. `claude/sharp-bell-1wjfen` has further work that overlaps these fixes; galdr
-does not use it.
+The fixes are merged into `main` (aoprisan/bifrost#3), and galdr pins the release tag
+`v0.1.1`. galdr's whole test suite (Roc tests, host tests, replays, the 9 contract files)
+also passed against `main` at `e87c13f`. That commit differs from the tag only in docs,
+the package version string and bifrost's own contract builder, which galdr does not use.
+The tag's `build.zig.zon` still says version `0.1.0` (bifrost `e649f68`), so the Zig
+package hash starts `bifrost-0.1.0-`.
