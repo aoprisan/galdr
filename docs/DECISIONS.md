@@ -2,6 +2,23 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: App backends on bifrost 0.7.0 (`docs/rest-bindings.md` section 8). The
+  host's `_caller` and `_request` input members move into `loaded.caller` and
+  `loaded.request` before `load` and `decide` run, because a Roc op's input type is
+  strict and its schema is published; `load` sees only the input, so the caller's rows
+  are loaded by `Query.mine` / `Query.find_mine`, which the host fills in. Request
+  headers reach Roc as a list of `{name, value}`, since a record cannot have open
+  keys. Credential issue is a two-phase effect like `Effect.external` (the token is in
+  `loaded.external.credential_issue`) so `decide` stays pure. `Op.auth` is a
+  descriptor member (as in bifrost); the request context is host-only, sent in a
+  top-level `context` list of `roc_describe`. Serve options come from environment
+  variables (`GALDR_CORS_ORIGINS`, `GALDR_LIVE_PATH`, `GALDR_MAX_BODY`,
+  `GALDR_CONTEXT_HEADERS`, `GALDR_TRUSTED_PROXIES`, `GALDR_TRANSPORT`). Roc 0.1
+  quirks met on the way: a one-field record shorthand `{ subject }` inside a tag
+  is read as the bare value, so write `{ subject: subject }`; method chaining on
+  `Op.define(...)` does not resolve, so the builders nest. Record update
+  (`{ ..op, field }`) works and replaced the hand-copied records in `Op.roc`.
+
 - 2026-12-16: REST routes (`Op.http`, `docs/rest-bindings.md`), an extension beyond
   agent-contract, on bifrost 0.6.0 (`host.rest`). The binding stays out of the op
   descriptor, which the contract keeps closed: `roc_describe` sends it in a separate
