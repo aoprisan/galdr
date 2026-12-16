@@ -2,6 +2,37 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: Sources, live topics and quiet reads on bifrost 0.8.0 (M14 to M17,
+  `docs/feeds.md` section 0). Deviations from the design in that document:
+  `on_event` returns `List(Effect)`, not a `Try`: a source has no caller to answer,
+  so a failure is an empty list (or a `put` of an error row); the host still records a
+  Roc-side failure in the source's ring at `/_agent/sources/{name}`. `every` is a `U64`
+  in milliseconds (0: none) rather than `Some(ms)`. Memory tables are declared by the
+  source that writes them (`memory: ["quote"]`), not by an `Op.define` table list,
+  since ops declare no tables. The adapters live in one file, `host/src/sources.zig`.
+  `galdr replay` does not rerun a source event yet; the ring keeps each event and what
+  came of it. `roc_ingest_load` / `roc_ingest` were added to
+  `host/src/roc_platform_abi.zig` by hand in the glue's format: `just glue` needs
+  `ROC_SRC`, which this session lacks; regenerate it when available. The
+  `/_agent/sources/{name}` document is served by a host route with a REST binding and
+  `live = true`, so bifrost keeps it out of `/op`, MCP and discovery without a change
+  there. Zig 0.17's threaded `Io` panics on a connect timeout, so the adapters race
+  connect (and reads that must not hang: `stale_ms`, MQTT keepalive) against a sleep,
+  as bifrost's `Task.connect` / `Task.within` do; `bifrost_host` cannot reach those.
+  Live-channel ops (`Op.live_command`, `Op.live_connect`) are read-only (rule
+  live-op-read-only, checked by `Op.check`) and the only ops that may return
+  `subscribe`, `unsubscribe` and `reply` (rule live-effects, checked by the host);
+  their subscriptions are applied as the op runs and listed by `Query.topics`.
+  An op's output may be a list (a bare JSON array); the schema and the REST answer
+  follow, and `examples/quotes` serves two.
+- 2026-12-16: Adapter packages (feeds.md section 2, option 2) are not built. The
+  generic adapters carry a septar-shaped app: `examples/quotes` runs on `fake-ticks`
+  and `mqtt`, and IBKR's TWS protocol is 4-byte length frames of NUL-separated text
+  after an unframed `API\0` greeting, which `tcp-frames` carries (`framing:
+  "length"`, `hello`); the decoding is Roc string work in `on_event`. Linking an
+  app-chosen Zig package would split the one platform bundle per release, which costs
+  every app for the benefit of one. Revisit when an app needs a protocol the generic
+  adapters cannot carry (binary payloads, TLS to the source, a vendor SDK).
 - 2026-12-16: App backends on bifrost 0.7.0 (`docs/rest-bindings.md` section 8). The
   host's `_caller` and `_request` input members move into `loaded.caller` and
   `loaded.request` before `load` and `decide` run, because a Roc op's input type is

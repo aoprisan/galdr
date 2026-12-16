@@ -1,11 +1,40 @@
 # Feeds on galdr: relaying a live outside source
 
-Status: design, not implemented. Milestones M14 to M17 in `AGENTS.md`. The host pieces
+Status: built (M14 to M17 in `AGENTS.md`, galdr 0.6.0 on bifrost 0.8.0); section 0
+says what was built and where it differs from the design below. The host pieces
 come from bifrost (bifrost `docs/feeds.md`); this document covers what galdr adds so a
 Roc app can do what septar (MieluNegru/septar: IBKR quotes served on the LAN over REST,
 WebSocket and MQTT) does.
 
-## 1. Why galdr cannot do it today
+## 0. As built
+
+- `Source.define({ name, adapter, config, every, memory, load, on_event })` in
+  `platform/Source.roc`; apps declare `sources : List(Source)` beside `ops` (`[]` for
+  none). `on_event : event, loaded -> List(Effect)`; `every` is milliseconds (0: none);
+  `memory` lists the tables the source keeps in memory only.
+- The host (`host/src/sources.zig`) runs each source's adapter as a bifrost task
+  (restarted with backoff, stopped on SIGINT/SIGTERM) and a second task for `every`
+  ticks. Each event is one feed batch: `roc_ingest_load`, the queries, then
+  `roc_ingest`, its effects applied in one transaction with no idempotency row and no
+  trace. `Effect.send` goes to the target source's adapter after the commit.
+- Effects from sources: `Effect.put`, `remove`, `publish(topic, key, message)`, `send`
+  and `notify_all` (rule source-effects). Ops may `publish` too; `put`, `remove` and
+  `send` in an op are refused.
+- `GET /_agent/sources/{name}`: the adapter, whether it is connected, event and failure
+  counts and the last 32 events with what came of each.
+- Adapters: `fake-ticks`, `tcp-frames` (lines or 4-byte length frames, `stale_ms`,
+  an unframed `hello`), `websocket-json`, `http-poll`, `mqtt` (3.1.1, QoS 0). Their
+  config is documented at the top of `host/src/sources.zig`.
+- Live topics: `Op.live_command(op, "subscribe")`, `Op.live_connect(op)`,
+  `Effect.subscribe` / `unsubscribe` / `reply`, `Query.topics(key)`;
+  `GALDR_LIVE_THROTTLE_MS`, `GALDR_LIVE_MAX_CONNECTIONS`. Live-channel ops are not in
+  `/op`, MCP or discovery.
+- Quiet reads: `GALDR_TRACE=all|writes|errors`, `Op.trace(op, Errors)`,
+  `GALDR_NOT_FOUND=rest`; list outputs answer bare arrays.
+- `examples/quotes` and `just quotes-check` (both transports, a fake MQTT broker in
+  `tests/fake_mqtt.py`). Adapter packages were not built (`docs/DECISIONS.md`).
+
+## 1. Why galdr could not do it before 0.6.0
 
 A galdr app's Roc code runs only inside a request (`roc_load`, `roc_decide`), and
 `hosted {}` is empty by design. Outside services are a fixed list compiled into the

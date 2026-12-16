@@ -13,6 +13,7 @@ host/              Zig side: built from roc-platform-template-zig, imports bifro
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
 examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
+examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -45,6 +46,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just approvals-check PORT` | Runs the human-approval gate end to end (part of `just test`). |
 | `just rest` | Runs `tests/rest.hurl` (the invoicing app's REST routes) on a fresh server (part of `just test`). |
 | `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
+| `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
@@ -106,20 +108,21 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       `Op.http_max_body`, CORS and the live channel from `GALDR_*` variables.
       `examples/accounts`; `just accounts-check` (in `just test`) runs it on both
       transports. See `docs/rest-bindings.md` section 8.
-- [ ] **M14: sources.** Pin bifrost 0.8.0 (tasks, `host.Feed`, memory tables,
+- [x] **M14: sources.** Pin bifrost 0.8.0 (tasks, `host.Feed`, memory tables,
       shutdown). `Source.define` with `roc_ingest_load` / `roc_ingest` (no hosted
       effects: host adapters do the I/O, Roc decides), `Effect.put` / `remove` / `send`,
       `every` ticks, rule source-effects, `/_agent/sources/{name}`; generic adapters
-      `tcp-frames`, `websocket-json`, `http-poll`, `mqtt`, `fake-ticks`; memory tables.
-      See `docs/feeds.md`.
-- [ ] **M15: live topics.** bifrost's live topics from Roc: `Op.live_command`,
-      `Op.live_connect`, `Effect.subscribe` / `unsubscribe` / `reply` / `publish`,
-      `GALDR_LIVE_THROTTLE_MS`, `GALDR_LIVE_MAX_CONNECTIONS`.
-- [ ] **M16: quiet reads.** `GALDR_TRACE`, `GALDR_NOT_FOUND=rest`, SIGINT/SIGTERM
-      shutdown, list outputs (a bare JSON array) allowed and tested.
-- [ ] **M17: examples/quotes.** A septar-shaped app on `fake-ticks` with an `mqtt` sink;
-      `just quotes-check` on both transports (in `just test`). Then decide adapter
-      packages (an app-chosen Zig adapter such as an IBKR client) in `docs/DECISIONS.md`.
+      `tcp-frames`, `websocket-json`, `http-poll`, `mqtt`, `fake-ticks`; memory tables
+      declared per source. See `docs/feeds.md` section 0.
+- [x] **M15: live topics.** `Op.live_command`, `Op.live_connect` (rule
+      live-op-read-only), `Effect.subscribe` / `unsubscribe` / `reply` (rule
+      live-effects), `Effect.publish`, `Query.topics`, `GALDR_LIVE_THROTTLE_MS`,
+      `GALDR_LIVE_MAX_CONNECTIONS`.
+- [x] **M16: quiet reads.** `GALDR_TRACE`, `Op.trace`, `GALDR_NOT_FOUND=rest`,
+      SIGINT/SIGTERM shutdown, list outputs (a bare JSON array) allowed and tested.
+- [x] **M17: examples/quotes.** A septar-shaped app on `fake-ticks` with an `mqtt` sink;
+      `just quotes-check` on both transports (in `just test`). Adapter packages are not
+      built: `docs/DECISIONS.md` (2026-12-16) says why and when to revisit. Version 0.6.0.
 - [ ] **M18: next.** Candidates: free-form JSON fields; more than
       one call per outside service; reproducible bundles across machines; Windows; the
       roc-awesome entry.
