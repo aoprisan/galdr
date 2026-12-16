@@ -106,7 +106,21 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       `Op.http_max_body`, CORS and the live channel from `GALDR_*` variables.
       `examples/accounts`; `just accounts-check` (in `just test`) runs it on both
       transports. See `docs/rest-bindings.md` section 8.
-- [ ] **M14: next.** Candidates: free-form JSON fields; more than
+- [ ] **M14: sources.** Pin bifrost 0.8.0 (tasks, `host.Feed`, memory tables,
+      shutdown). `Source.define` with `roc_ingest_load` / `roc_ingest` (no hosted
+      effects: host adapters do the I/O, Roc decides), `Effect.put` / `remove` / `send`,
+      `every` ticks, rule source-effects, `/_agent/sources/{name}`; generic adapters
+      `tcp-frames`, `websocket-json`, `http-poll`, `mqtt`, `fake-ticks`; memory tables.
+      See `docs/feeds.md`.
+- [ ] **M15: live topics.** bifrost's live topics from Roc: `Op.live_command`,
+      `Op.live_connect`, `Effect.subscribe` / `unsubscribe` / `reply` / `publish`,
+      `GALDR_LIVE_THROTTLE_MS`, `GALDR_LIVE_MAX_CONNECTIONS`.
+- [ ] **M16: quiet reads.** `GALDR_TRACE`, `GALDR_NOT_FOUND=rest`, SIGINT/SIGTERM
+      shutdown, list outputs (a bare JSON array) allowed and tested.
+- [ ] **M17: examples/quotes.** A septar-shaped app on `fake-ticks` with an `mqtt` sink;
+      `just quotes-check` on both transports (in `just test`). Then decide adapter
+      packages (an app-chosen Zig adapter such as an IBKR client) in `docs/DECISIONS.md`.
+- [ ] **M18: next.** Candidates: free-form JSON fields; more than
       one call per outside service; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 
