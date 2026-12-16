@@ -103,6 +103,20 @@ Op := {
 		}
 	}
 
+	## Run the op as a job (agent-contract 2.1): a live call with valid input answers 202
+	## `job_started` at once, and the host runs `load` and `decide` in the background;
+	## the job's `response` is the envelope a direct call would have returned. Plan mode
+	## still answers at once. The descriptor gets `"job": true`.
+	job : Op -> Op
+	job = |op| {
+		descriptor: "${op.descriptor.drop_suffix("}")},\"job\":true}",
+		name: op.name,
+		problems: op.problems,
+		next_ops: op.next_ops,
+		load: op.load,
+		decide: op.decide,
+	}
+
 	name : Op -> Str
 	name = |op| op.name
 
@@ -197,6 +211,8 @@ expect Op.check([test_op("thing.get", [Read], None, [])]) == []
 
 expect Op.check([test_op("Thing", [Read], None, [])]) == ["Thing: name must be dotted lowercase, e.g. invoice.create"]
 
+expect Op.descriptor(Op.job(test_op("thing.sum", [Read], None, []))).ends_with(",\"idempotency\":\"none\",\"job\":true}")
+expect Op.name(Op.job(test_op("thing.sum", [Read], None, []))) == "thing.sum"
 expect Op.check([test_op("thing.put", [Write], None, [])]) == ["thing.put: an op with a non-read effect needs idempotency: KeyRequired"]
 
 expect Op.check([test_op("thing.get", [Read], KeyRequired, [])]) == ["thing.get: a read-only op takes idempotency: None"]
