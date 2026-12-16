@@ -32,6 +32,8 @@ test: check
     just approvals-check 18079
     roc build examples/refunds/main.roc --output=refunds
     just refunds-check 18078
+    roc build examples/accounts/main.roc --output=accounts
+    just accounts-check 18077
 
 # The human-approval gate, which the contract suite cannot cover (it auto-approves):
 # without AGENT_CONTRACT_AUTO_APPROVE, invoice.issue waits for `invoicing approvals`.
@@ -95,6 +97,26 @@ refunds-check port:
     grep -q '"money":true' "$dir/refund.json" || fail "the replay record does not mark the money call"
     ./refunds replay "$dir/refund.json" | grep -q '^same ' || fail "the refund does not replay"
     echo "refunds-check: plan, gate, approval, one payment, trace and replay ok"
+
+# Accounts, request context, raw bodies and the live channel end to end
+# (examples/accounts, built as ./accounts; tests/accounts_live.py), on both transports,
+# then a join replays from its recorded credential.
+accounts-check port:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for transport in httpz std_io; do
+      dir=$(mktemp -d); b=http://127.0.0.1:{{port}}
+      PORT={{port}} GALDR_DB="$dir/app.sqlite" GALDR_TRANSPORT=$transport GALDR_CORS_ORIGINS=https://game.example \
+        GALDR_LIVE_PATH=/v1/live GALDR_LIVE_AUTH=1 GALDR_LIVE_PRESENCE=1 GALDR_CONTEXT_HEADERS=cf-ipcountry ./accounts 2>"$dir/log" & pid=$!
+      for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' $b/_agent/ops && break; sleep 0.1; done
+      python3 tests/accounts_live.py $b || { cat "$dir/log"; kill $pid; exit 1; }
+      trace=$(curl -s --noproxy '*' -X POST $b/v1/members -d '{"id":"cy","name":"Cy"}' -D - -o /dev/null | tr -d '\r' | sed -n 's/^[Xx]-[Tt]race-[Ii]d: //p')
+      curl -s --noproxy '*' "$b/_agent/trace/$trace/replay" > "$dir/join.json"
+      grep -q '<credential>' "$dir/join.json" || { echo "accounts-check: the token is in the trace"; exit 1; }
+      ./accounts replay "$dir/join.json" | grep -q '^same ' || { echo "accounts-check: the join does not replay"; exit 1; }
+      kill $pid; wait $pid 2>/dev/null || true; rm -rf "$dir"
+      echo "accounts-check ($transport): credentials, context, raw bodies, live channel, replay ok"
+    done
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 # The reference app's cost budget is 30 units per caller per hour, and 03-cost spends all of
