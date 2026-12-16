@@ -251,8 +251,8 @@ fn serve() c_int {
 
 /// `replay <file>...`: each file is a replay record. Prints `same <file>` or
 /// `diverged <file>` with both decisions; exits 1 when any diverged or failed. Runs on a
-/// simulated `Io`, with AGENT_CONTRACT_AUTO_APPROVE as when serving (a record made under
-/// it needs it to replay the same way).
+/// simulated `Io`. Replay re-runs the decision itself, so the approval gate does not
+/// apply: a gated call replays the same whether or not it was auto-approved.
 fn replayFiles(files: []const []const u8) c_int {
     const gpa = std.heap.smp_allocator;
     var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
@@ -282,7 +282,7 @@ fn replayFiles(files: []const []const u8) c_int {
         const r = galdr.replay(sim.io(), described, roc_runtime, arena, record) catch |e| {
             const why = switch (e) {
                 error.BadTrace => "not a replay record; fetch it from GET /_agent/trace/{id}/replay",
-                error.NotReplayable => "this call did not run its handler (a commit, an idempotent replay or a refusal)",
+                error.NotReplayable => "this call did not run its handler (a commit, an idempotent replay, a refusal or a job start; replay the job's own trace)",
                 error.UnknownOp => "the app no longer has this operation",
                 else => @errorName(e),
             };

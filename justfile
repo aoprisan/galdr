@@ -25,7 +25,7 @@ test: check
     out=$(./invoicing --describe); \
       grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
       grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
-    AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing replay examples/invoicing/fixtures/traces/*.json
+    ./invoicing replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
     just serve-and-hurl 18080 .contract/tests/*.hurl
     just approvals-check 18079
@@ -94,7 +94,7 @@ bundle dir=".zig-cache/release-platform" version="0.1.0":
     roc build "$app/main.roc" --output="$app/invoicing"
     roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
     "$app/invoicing" --check-host
-    AGENT_CONTRACT_AUTO_APPROVE=1 "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
+    "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
     GALDR_BIN="$app/invoicing" just serve-and-hurl 18081 .contract/tests/*.hurl
     echo "platform: $url"
@@ -131,6 +131,8 @@ record-fixtures port="18099":
     call invoice_create_currency_mismatch invoice.create fx-inv-usd '{"customer_id":"'"$cus"'","currency":"USD","lines":[{"description":"a","amount_cents":1}]}' >/dev/null
     call invoice_get invoice.get - '{"invoice_id":"'"$inv"'"}' >/dev/null
     call invoice_list invoice.list - '{"customer_id":"'"$cus"'","limit":1}' >/dev/null
+    # A job op decides synchronously in plan mode; a live call only queues the job.
+    call invoice_totals_plan 'invoice.totals?mode=plan' - '{"customer_id":"'"$cus"'"}' >/dev/null
     call invoice_issue invoice.issue fx-issue '{"invoice_id":"'"$inv"'"}' >/dev/null
     call invoice_issue_already_issued invoice.issue fx-issue-2 '{"invoice_id":"'"$inv"'"}' >/dev/null
     ls "$out"
