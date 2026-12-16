@@ -1,0 +1,45 @@
+{
+  "trace": "tr_015719a0ac31fdc7",
+  "op": "customer.create",
+  "mode": "live",
+  "input": {
+    "name": "Acme SRL",
+    "currency": "EUR",
+    "vat_code": "RO1"
+  },
+  "idempotency_key": "fx-cus",
+  "id_seed": "fx-cus",
+  "now_ns": 1797403644341008055,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "list",
+      "table": "customer",
+      "limit": 10000,
+      "records": []
+    },
+    {
+      "kind": "get",
+      "table": "customer",
+      "id": "cus_7a5cf9830b03be84",
+      "version": 0,
+      "record": null
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "customer_id": "cus_7a5cf9830b03be84"
+    }
+  },
+  "effects": [
+    {
+      "kind": "insert",
+      "target": "customer",
+      "summary": "insert customer cus_7a5cf9830b03be84"
+    }
+  ],
+  "started_at": "2026-12-16T06:47:24Z",
+  "duration_ms": 0
+}

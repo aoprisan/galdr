@@ -1,0 +1,12 @@
+vendor/
+.contract/
+.example.pid
+/invoicing
+host/.zig-cache/
+host/zig-out/
+*.sqlite
+.zig-cache/
+platform/targets/
+zig-pkg/
+/invoicing-dev
+/dist

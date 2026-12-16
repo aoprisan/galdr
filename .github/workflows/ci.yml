@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# Toolchain follows roc-platform-template-zig's release workflow: setup-roc installs the
+# Roc nightly pinned in .roc-version; setup-blueprint installs roc-blueprint, which fetches
+# the Zig named in Blueprint.roc and Blueprint.lock.
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - uses: gacts/install-hurl@v1
+      - id: pin
+        name: Read pinned Roc nightly
+        run: echo "tag=$(tr -d '[:space:]' < .roc-version)" >> "$GITHUB_OUTPUT"
+      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
+        with:
+          version: nightly
+          nightly-tag: ${{ steps.pin.outputs.tag }}
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@86da266d92548efca10d67361fe1a2ec3436b72a
+        with:
+          version: "0.13.0"
+      - uses: actions/cache@v4
+        with:
+          path: .zig-cache/linker-inputs
+          key: linker-inputs-${{ runner.os }}-${{ hashFiles('link-inputs.lock.json') }}
+      - name: Toolchain versions
+        run: roc version && blueprint --version
+      - name: Linker inputs
+        run: blueprint run fetch-link-inputs
+      - name: Check
+        run: just check
+      - name: Test
+        run: just test

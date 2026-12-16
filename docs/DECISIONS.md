@@ -1,0 +1,209 @@
+# Decisions
+
+Newest first: date, decision, why.
+
+- 2026-12-16: bifrost is pinned to `ce63a31` on its `main` (aoprisan/bifrost#3), not to
+  a work-branch commit, so the v0.1.0 release depends on merged code. The tree is the
+  one galdr tested at `65a774b`, so the Zig package hash did not change.
+
+- 2026-12-16: M7 release flow. galdr reuses the template's `scripts/bundle.roc`,
+  `scripts/sbom.roc` and their `src/Bundle.roc`/`src/Sbom.roc`, run by the template's
+  tooling nightly (`roc-stable`, `nightly-2026-10-09-258ab27`) with basic-cli 0.25.0.
+  There are three changes. `zig build` gets `--build-file host/build.zig`, because
+  galdr's build.zig is under `host/`. `bundle_targets` drops x64win, because the host
+  is not built for it (M3). The SBOM is named `galdr`.
+- 2026-12-16: The release workflow does not use the template's `release-package` or
+  roc-automation publish/docs-deploy steps. Those package example archives and a docs
+  site that galdr does not have. galdr's gate is stronger for its purpose: the invoicing
+  app is built from the bundle through its release URL, then must replay the fixtures and
+  pass the whole contract suite before anything is published (`just bundle`,
+  `docs/release.md`).
+- 2026-12-16: The `roc-stable` entries in `Blueprint.lock` are copied verbatim from the
+  template's lock, for the same proxy reason as the Zig entries.
+
+- 2026-12-16: M6 replay uses bifrost_host's trace replay. It reads the replay record
+  (`GET /_agent/trace/{id}/replay`), seeds an in-memory store with the records the call
+  read, and runs the op again, through `load`, the queries and `decide`, with the
+  recorded input, key, id seed and clock. galdr does not store its own `loaded` JSON:
+  rebuilding it from the recorded reads also checks `load` and the query plumbing, and
+  bifrost already records the reads. `invoicing replay <record>...` is the command (the
+  app binary is the galdr host, so it is not a separate `galdr` executable).
+- 2026-12-16: `now` in `loaded` comes from bifrost's `Call.now_ns` (one clock reading
+  per call, recorded and reused on replay), not from the host's own clock read. Before
+  this, a replay on another day would see a different `now`.
+- 2026-12-16: Replay fixtures in `examples/invoicing/fixtures/traces/` are recorded from
+  a real server (`just record-fixtures`), not written by hand, and `just test` replays
+  them. Their ids derive from fixed idempotency keys, so re-recording gives a reviewable
+  diff.
+- 2026-12-16: Dev loop. Roc `nightly-2026-12-15-ab2d50c` has `roc build --watch` but no
+  in-process hot code loading. `just dev` combines a watch build on the dev backend with
+  a server restart on each new binary. Restarting loses nothing, because all state
+  (records, plans, idempotency, traces) is in SQLite.
+- 2026-12-16: M5 acceptance. `just test` runs the whole pinned suite (02-discovery,
+  02-mcp, 03 to 09); `contract_passing` is gone.
+- 2026-12-16: The contract gaps M5 found in `bifrost_host` were fixed there, not worked
+  around in galdr, because the host owns the contract. Trace shape, traces for replays
+  and refusals, `next_cursor`, `?fields`, `X-Agent-Budget`, MCP session ids, `_` tool
+  names and the `_meta` idempotency key are on bifrost branch
+  `claude/galdr-aarch64-zig0170`, which is upstream v0.1.0 merged with galdr's aarch64
+  and Zig 0.17.0 fixes. That branch is proposed in aoprisan/bifrost#2, and galdr pins
+  `93a623d`.
+- 2026-12-16: Descriptors follow `schemas/op-descriptor.schema.json`: `input_schema` and
+  `output_schema` (were `input`/`output`), and each error has a `title` (`Customer not
+  found`, from its code). `/_agent/ops` is a JSON array of descriptors.
+- 2026-12-16: OpenAPI 3.1, llms.txt, the A2A agent card and the MCP tool list are
+  generated in Zig (`host/src/discovery.zig`) from the descriptors `roc_describe`
+  returns, not in Roc. They are formatting of data the host already has. MCP tools are
+  named with `_` (`invoice_create`), and their `inputSchema` is the descriptor's
+  `input_schema`. A keyed op takes its key as `params._meta.idempotency_key`. The host
+  refuses to serve two ops with the same tool name. `GALDR_APP_NAME` sets the app name
+  shown in these documents.
+- 2026-12-16: Untrusted text is the record `{ untrusted : Str }`, not an opaque nominal
+  type (target-api open question 4). It encodes to the contract's `{"untrusted": "..."}`
+  and parses back with the derived codecs, so no custom encoder is needed in Roc 0.1.
+  `Codec`'s schema marks any record whose only field is `untrusted` with
+  `"x-untrusted": true`. The reference app stores plain text and wraps it in its
+  outputs (`customer.search` names, `invoice.get` line descriptions).
+- 2026-12-16: Pagination is `Page.of(rows, id_of, cursor, limit)`. The cursor is the id
+  of the last item returned, and rows come ordered by id. An unknown cursor starts from
+  the beginning. An op returns `next_cursor : Str` as a top-level output field, `""` on
+  the last page. The host moves a non-empty one into the envelope and removes the field
+  from `data` and from the descriptor's `output_schema`. This keeps `decide`'s return
+  type unchanged.
+- 2026-12-15: M4 acceptance. The contract lives in `aoprisan/agents-web-framework` (its
+  README calls it agent-contract); the justfile pins it by commit (`contract_ref`, no
+  tags yet) and `just test` runs the suite files galdr passes (`contract_passing`: 03, 04,
+  05). galdr's interim Hurl stand-ins are gone. `docs/agent-contract.md` is synced to the
+  pinned commit. The suite runs its files in parallel against one server.
+- 2026-12-15: Invoice numbers are `INV-` plus the invoice id's hex, not a sequence. A
+  shared counter row is read by every `invoice.issue` plan, so issuing any invoice made
+  every other open plan `plan_stale`, which failed 05 whenever 04 ran beside it. A
+  sequence needs either a counter outside the plan's read set or numbers assigned at
+  commit, which the contract's "commit returns the plan's data" rules out.
+- 2026-12-15: `examples/invoicing` implements the full reference app (six ops). Optional
+  input fields are Roc 0.1 optional fields (`vat_code ?: Str`): derived parsers leave them
+  absent, and Codec's schema mode now finds them by probing (one pass per field, left
+  out) so they are not `required`. Enums such as `currency` are `Str` plus
+  `Check.one_of`: Codec cannot write a schema for a tag union, so a tag-union field would
+  make the op's descriptor fail. The schemas do not yet carry the `checks` (lengths,
+  ranges, enums); M5's discovery work decides how.
+- 2026-12-15: `Op.define` takes `checks : input -> List(Check)` (module `Check`: `length`,
+  `range`, `at_least`, `items`, `one_of`, `when_present`, `each`). The first failure is a
+  400 `invalid_input` with the check's JSON Pointer, after parsing and before any query.
+- 2026-12-15: `Op.NoErrors` (`[NoErrors]`) is the error type of an op with `errors: []`:
+  the empty union still has no JSON encoder, and the reference app has two ops with no
+  domain errors.
+- 2026-12-15: `Effect.update(table, id, fields)` sets the given fields and keeps the
+  rest; `update` and `delete` lost their `version`. Load, decide and apply share one
+  serialised transaction, so a live call cannot act on a stale row, and plans get
+  `plan_stale` from the rows their `Tx` read. `Query.all(key, table)` loads a whole table
+  (up to the host's 10 000-row scan limit) for filters `find` cannot express.
+- 2026-12-15: Ops declaring `money` or `irreversible` answer 501 `not_implemented` unless
+  the host runs with `AGENT_CONTRACT_AUTO_APPROVE=1`: the contract's 202 approval flow
+  does not exist yet (M5). The conformance suite sets the variable.
+- 2026-12-15: The host's CLI: no argument serves (`PORT`, default 8080; `GALDR_DB`,
+  default `app.sqlite`); `--describe` prints the descriptors; `--check-host` runs every
+  op once through the real Roc entrypoints under a leak-checking allocator. It found no
+  leak with the host handing its argument strings to Roc and releasing only the result,
+  so entrypoints take ownership of their arguments, as hosted functions do.
+- 2026-12-15: Effects. Every effect's class is checked against the op's declared
+  `effects` before any is applied; a mismatch is a 500 `internal` whose `detail` names the
+  class to add. Insert/Update/Delete go through bifrost_host's `Tx`, so they share the
+  request's SQLite transaction and are only recorded in plan mode. `External` and `Money`
+  effects answer 501 `not_implemented` until approvals and jobs exist.
+- 2026-12-15: `loaded` as the host builds it: a `by_id` query gives `{"Ok": row}` or
+  `{"Err": "NotFound"}`; a `find` gives the rows whose field equals the value as a string
+  (committed rows only, scanning at most 10 000). The host adds `idempotency_key` (`""`
+  without one) and `now` (request time, RFC 3339 UTC). `loaded` is parsed leniently, so a
+  type names only the fields it needs; input stays strict.
+- 2026-12-15: bifrost_host's `Route.call` is a plain function pointer with no context, so
+  the host gives each op one of 256 comptime trampolines indexing the op table built from
+  `roc_describe`. An app with more ops is refused at startup.
+- 2026-12-15: bifrost_host pin bumped to `65d1d85` (branch `claude/galdr-aarch64-zig0170`):
+  bifrost's M4 plus the aarch64 `SQLITE_TRANSIENT` fix and `minimum_zig_version = 0.17.0`.
+  All six release targets build again (`arm64musl`, `arm64v1musl`, `arm64mac`, `x64musl`,
+  `x64v1musl`, `x64mac`). This supersedes the aarch64 entry below.
+- 2026-12-15: M3, Zig alignment. The design assumed bifrost_host targets Zig 0.16. By
+  now bifrost (branch `claude/sharp-bell-1wjfen`, commit `a9c66ca`) targets 0.17.1, and
+  its 35 tests pass unchanged on 0.17.0. galdr therefore stays on the template's 0.17.0
+  and depends on `bifrost_host` as a Zig package (`git+https` URL pinned by commit and
+  hash in `host/build.zig.zon`). Nothing is vendored. Zig 0.17.0 does not enforce
+  bifrost's declared `minimum_zig_version = 0.17.1`. The fixes galdr needs from bifrost
+  are in `docs/bifrost-coordination.md`.
+- 2026-12-15: The host imports `bifrost_host` into every target build and the host test
+  module. Until M4 serves HTTP, `invoicing --check-host` answers one request through
+  `App.handle` on an in-memory SQLite store, and `just test` runs it. That proves
+  bifrost_host, httpz and SQLite link into a Roc-built executable.
+- 2026-12-15: `x64win` is no longer a galdr target. bifrost_host compiles SQLite's C
+  source, which needs libc headers that Zig lacks for x86_64-windows-msvc, the ABI of the
+  template's Windows linker inputs.
+- 2026-12-15: The aarch64 targets (`arm64musl`, `arm64v1musl`, `arm64mac`) do not build
+  until bifrost fixes `SQLITE_TRANSIENT` alignment (patch in
+  `docs/bifrost-coordination.md`, verified to fix all three). `just check`/`just test`
+  build only the native x86_64 host and pass; `blueprint run build-release` fails on aarch64
+  until the pin is bumped.
+- 2026-12-15: `roc build` takes `--output=path`, not `--output path`; the conformance
+  recipe is fixed.
+- 2026-12-15: M2, open question 1. Roc 0.1 derives parsers and encoders for every type from
+  a *format*'s methods (`a.parser_for(format)`, `a.encoder_for(format)`). Output is encoded
+  with the builtin `Json.to_str`. Input and loaded data are parsed by galdr's own format,
+  `Codec`, not `Json.parse`, for three reasons: (1) a generic function cannot constrain
+  one type variable's `parser_for` at two formats, so `Op.define` could not both
+  `Json.parse` the input and walk its type for a schema; (2) the builtin JSON state type
+  is private, so a format cannot delegate to it; (3) `Json.parse` silently skips unknown
+  fields and reports no path. `Codec` has a `Parse` mode (strict JSON, closed records,
+  JSON Pointer errors) and a `Schema` mode, in which the derived parser runs on no input and
+  each value emits its JSON Schema. Descriptors' schemas therefore come from the types.
+  Tag unions parse but have no schema yet; `Op.check` reports such ops.
+- 2026-12-15: The descriptor shape is galdr's reading of agent-contract section 1, since
+  the agent-contract repository (and its op-descriptor schema) was not reachable from the
+  build session: `{name, doc, input, output, errors: [{code, next: [{op, why}]}], effects,
+  idempotency}`. `roc_describe` wraps them as `{galdr, agent_contract, ops, problems}`;
+  `problems` (from `Op.check`) must be empty before the host serves. Align with
+  `schemas/op-descriptor.schema.json` once it is available.
+- 2026-12-15: `Op.define` takes an `errors` list besides `next`. The descriptor must list
+  every error, and Roc cannot enumerate a tag union's tags. The compiler ties `errors`
+  and `next` to `decide`'s error type, but cannot check that `errors` is exhaustive.
+- 2026-12-15: An op's error type needs at least one tag: the empty union `[]` has no JSON
+  encoder on this nightly.
+- 2026-12-15: The idempotency key reaches `decide` as `loaded.idempotency_key` (with
+  `loaded.now`), not as an input field. The contract sends it as the `Idempotency-Key`
+  header, and closed input schemas would otherwise make callers send it twice.
+- 2026-12-15: `Try.ok_or` is `with_default` in Roc 0.1; the README example now uses
+  `map_err(|_| CustomerNotFound)?`. A record field holding a function is called as
+  `(record.field)(arg)`: `record.field(arg)` is a method call.
+- 2026-12-15: `Id.derive(prefix, key)` is `prefix_` + the first 16 hex digits of
+  SHA-256(`prefix:key`), using the builtin `Crypto.SHA256`.
+- 2026-12-15: The reference app spec (`agent-contract/reference-app/invoicing.md`) was not
+  reachable either; the invoicing example has `customer.create`, `customer.search` and
+  `invoice.create`, inferred from target-api's `next` hints. Revisit when it is available.
+- 2026-12-15: M1 layout. The template's Zig sources live in `host/` and build with
+  `zig build --build-file host/build.zig` (blueprint tasks have no working-directory
+  option). `host/build.zig` stages libraries into `../platform/targets` and runs the
+  linker-input tool from the repository root, where `link-inputs.lock.json` stays.
+  `platform/targets/` and `.zig-cache/` are build output, as in the template.
+- 2026-12-15: `host/src/roc_platform_abi.zig` is generated by `roc glue` with `ZigGlue.roc`
+  from roc-lang/roc at `ab2d50c`, the pinned nightly, not copied from the template: the
+  template's file predates that nightly (`roc_alloc` now returns a non-null pointer, and
+  erased callables gained fields). Regenerate with `just glue` after any header change.
+- 2026-12-15: A provided `{} -> Str` (`describe_for_host`) compiles to a zero-argument C
+  function, `roc_describe() RocStr`; `Str, Str -> Str` takes two `RocStr` by value. The
+  host owns and must `decref` each returned `RocStr`.
+- 2026-12-15: `Blueprint.lock` holds only the five Zig 0.17.0 entries, copied verbatim
+  (urls, sizes, sha256) from the template's lock: `blueprint update` could not download
+  through the sandbox proxy. Run `blueprint update` on an unrestricted machine to
+  regenerate it; the digests should not change.
+- 2026-12-15: `Op`, `Query`, `Effect` and `Id` are M1 placeholders so the target header
+  compiles; `roc_load`/`roc_decide` return a `not implemented` error JSON until M2.
+- 2026-12-15: The starter `.gitignore` entry `invoicing` also hid `examples/invoicing/`;
+  it is now `/invoicing` (the built binary only).
+- 2026-12-15: M0 pinned Roc `nightly-2026-12-15-ab2d50c` (`.roc-version`) with
+  roc-blueprint 0.13.0 and Zig 0.17.0, against template commit `233ec7a`. With these,
+  `roc examples/hello_world/main.roc` in `vendor/template` prints `Hello, World!`.
+  CI installs the same pair with the template's own `setup-roc`/`setup-blueprint` actions.
+- 2026-12-15: Build on `roc-platform-template-zig` (Roc 0.1, Zig 0.17, roc-blueprint)
+  rather than a hand-made host, so linker inputs and releases follow upstream.
+- 2026-12-15: Only JSON strings cross the Roc/Zig boundary until the flat host ABI
+  settles. Costs some speed; buys a stable, debuggable interface.
+- 2026-12-15: The platform has no hosted effects. All I/O is described as `Effect`
+  data and applied by the host.

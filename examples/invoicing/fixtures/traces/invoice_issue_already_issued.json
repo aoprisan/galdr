@@ -1,0 +1,47 @@
+{
+  "trace": "tr_7c4b6146de31f347",
+  "op": "invoice.issue",
+  "mode": "live",
+  "input": {
+    "invoice_id": "inv_c0c3de02abf17fd6"
+  },
+  "idempotency_key": "fx-issue-2",
+  "id_seed": "fx-issue-2",
+  "now_ns": 1797403645326372183,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 3,
+      "record": {
+        "created_at": "2026-12-16T06:47:24Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "issued",
+        "total_cents": 154500,
+        "number": "INV-C0C3DE02ABF17FD6"
+      }
+    }
+  ],
+  "decision": {
+    "status": 422,
+    "ok": false,
+    "code": "already_issued"
+  },
+  "effects": [],
+  "started_at": "2026-12-16T06:47:25Z",
+  "duration_ms": 0
+}

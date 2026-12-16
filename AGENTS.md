@@ -1,0 +1,76 @@
+# AGENTS.md: galdr
+
+You are building galdr, an agent-native web platform for **Roc 0.1** with a **Zig** host.
+Read `docs/target-api.md` (the design) and `docs/agent-contract.md` (the wire contract)
+first. The agent-contract Hurl suite is the acceptance test.
+
+## Architecture
+
+```
+platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
+                   Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
+host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
+examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
+scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
+```
+
+## Ground rules
+
+1. **No hosted effects.** `platform/main.roc` keeps `hosted {}` empty. Any feature that
+   seems to need one becomes an `Effect` tag the host applies instead. Never add a
+   `!` function to the platform's exposed modules.
+2. **Only `Str` crosses the boundary** until the host ABI is stable: JSON in, JSON out
+   (see target-api section 1).
+3. **The host owns the contract.** Schema checks, idempotency, plan/commit, traces, MCP and
+   discovery live in Zig and come from `bifrost_host`. Roc code only loads and decides.
+4. **Determinism.** `decide` gets everything it needs in `loaded`; ids come from
+   `Id.derive(prefix, idempotency_key)`, time from a `now` field the host puts in `loaded`.
+5. **Follow the template's toolchain.** Roc nightly + roc-blueprint + the Zig version the
+   template pins (0.17.0 as of 2026-12-15). Do not hand-roll the linker inputs.
+6. Record every compiler-forced change to the design in `docs/DECISIONS.md`.
+
+## The loop
+
+| Command | Does |
+| --- | --- |
+| `just bootstrap` | Clones roc-platform-template-zig into `vendor/template` (reference) and fetches the locked linker inputs (once). |
+| `just check` | `roc check` on the platform and examples, then builds the native host (`blueprint run build-host`). |
+| `just test` | Roc `expect` tests, Zig host tests, and runs the invoicing app. |
+| `just glue` | Regenerates `host/src/roc_platform_abi.zig` after a platform header change (needs `ROC_SRC`). |
+| `just example` | Runs the invoicing app on :8080. |
+| `just dev` | Rebuilds on save and restarts the app on :8080 (`docs/dev-loop.md`). |
+| `just record-fixtures` | Re-records the replay fixtures from a fresh server. |
+| `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
+
+## Milestones
+
+- [x] **M0: template up.** `just bootstrap`, then follow the template README until
+      `roc examples/hello_world/main.roc` prints `Hello, World!` from `vendor/template`.
+      Write the exact Roc nightly tag into `.roc-version`.
+- [x] **M1: pure platform.** Copy the template's host and platform into `host/` and
+      `platform/`. Replace the header with the one in target-api section 1 (`hosted {}`
+      empty) and export `roc_describe` returning a constant JSON string. The host prints it.
+- [x] **M2: Op.define.** Implement `Op`, `Query`, `Effect`, `Id`. Resolve open question 1
+      (JSON codecs). `roc_describe` returns real descriptors for the invoicing ops.
+- [x] **M3: Zig version alignment.** bifrost_host declares Zig 0.17.0 as its minimum and
+      builds on the template's 0.17.0 for all six targets; the host depends on it by pinned
+      commit and `--check-host` runs `App.handle` from the Roc-built binary. The one open
+      ask for bifrost (a stable tag) is in `docs/bifrost-coordination.md`.
+- [x] **M4: serve.** Host wires `bifrost_host` transport and store to `roc_load` /
+      `roc_decide`, applies effects in one SQLite transaction, enforces effect classes.
+      `04-errors.hurl` and `05-plan-commit.hurl` pass (and `03-envelope.hurl`); `just test`
+      runs them from the pinned suite.
+- [x] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
+      Whole suite passes (`just test` runs all nine files). The host-side fixes are in
+      bifrost (aoprisan/bifrost#2, pinned by commit).
+- [x] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
+      trace; document the dev loop with the new compiler's hot code loading.
+      `invoicing replay <record>...` and `just dev` (watch rebuild + restart: the pinned
+      nightly has no in-process hot loading); see `docs/dev-loop.md`.
+- [ ] **M7: release.** Bundle the platform (`.tar.zst` with the template's release flow),
+      publish on GitHub Releases, tag v0.1.0, add to roc-awesome.
+
+## Definition of done
+
+`just check`, `just test` and the relevant conformance files pass; no hosted effects;
+DECISIONS.md updated for any deviation.

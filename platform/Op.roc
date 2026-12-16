@@ -1,0 +1,215 @@
+import JsonText
+import Codec
+import Query
+import Effect
+import Check
+
+## An operation: the one declaration every agent-facing artifact is generated from.
+##
+## `Op.define` is generic over the op's input, loaded, output and error types and
+## erases them to the JSON boundary, so an app's `ops` is one `List(Op)`.
+Op := {
+	name : Str,
+	descriptor : Str,
+	problems : List(Str),
+	next_ops : List(Str),
+	load : Str -> Str,
+	decide : Str, Str -> Str,
+}.{
+	## The error type of an op with no domain errors (declare `errors: []`). Roc 0.1
+	## cannot encode the empty union `[]`, so this stands in for it; never return it.
+	NoErrors : [NoErrors]
+
+	## Declare an operation.
+	##
+	## - `effects`: the classes of effect `decide` may return (`Read` for none).
+	## - `idempotency`: `None` for read-only ops, `KeyRequired` otherwise.
+	## - `checks`: rules on the parsed input a type cannot state (`Check`); the first
+	##   failure is a 400 `invalid_input` before any query runs.
+	## - `load`: the queries to run for an input; results arrive in `decide`'s `loaded`,
+	##   with `now` (RFC 3339) and `idempotency_key` added by the host.
+	## - `errors`: every domain error `decide` can return.
+	## - `next`: per error, ops that help fix it.
+	define = |decl| {
+		same_types(decl.checks, decl.load, decl.decide, decl.errors, decl.next)
+		input_schema = Codec.schema_of_arg(decl.load)
+		output_schema = Codec.schema_of_output(decl.decide)
+		error_names = decl.errors.map(|e| JsonText.tag(Json.to_str(e)).name)
+		next = decl.next.map(|n| { code: JsonText.snake_case(JsonText.tag(Json.to_str(n.error)).name), name: JsonText.tag(Json.to_str(n.error)).name, op: n.op, why: n.why })
+		effects = decl.effects.map(|e| JsonText.snake_case(JsonText.tag(Json.to_str(e)).name))
+		idempotency = JsonText.snake_case(JsonText.tag(Json.to_str(decl.idempotency)).name)
+
+		errors_json = error_names.map(
+			|error_name| {
+				code = JsonText.snake_case(error_name)
+				helpers = next.keep_if(|n| n.code == code).map(|n| JsonText.object([("op", JsonText.str(n.op)), ("why", JsonText.str(n.why))]))
+				JsonText.object([("code", JsonText.str(code)), ("title", JsonText.str(title_of(code))), ("next", JsonText.array(helpers))])
+			},
+		)
+
+		descriptor_json = JsonText.object(
+			[
+				("name", JsonText.str(decl.name)),
+				("doc", JsonText.str(decl.doc)),
+				("input_schema", input_schema ?? "{}"),
+				("output_schema", output_schema ?? "{}"),
+				("errors", JsonText.array(errors_json)),
+				("effects", JsonText.array(effects.map(JsonText.str))),
+				("idempotency", JsonText.str(idempotency)),
+			],
+		)
+
+		writes = effects.any(|e| e != "read")
+		problems = [
+			if valid_name(decl.name) [] else ["${decl.name}: name must be dotted lowercase, e.g. invoice.create"],
+			schema_problem(decl.name, "input", input_schema),
+			schema_problem(decl.name, "output", output_schema),
+			if writes and idempotency != "key_required" ["${decl.name}: an op with a non-read effect needs idempotency: KeyRequired"] else [],
+			if !writes and idempotency != "none" ["${decl.name}: a read-only op takes idempotency: None"] else [],
+			next.keep_if(|n| !error_names.contains(n.name)).map(|n| "${decl.name}: next names ${n.name}, which is not in errors"),
+		].fold([], List.concat)
+
+		{
+			name: decl.name,
+			descriptor: descriptor_json,
+			problems,
+			next_ops: next.map(|n| n.op),
+			load: |input_json|
+				match Codec.parse(input_json) {
+					Ok(input) =>
+						match Check.first_failure((decl.checks)(input)) {
+							Ok(failure) => invalid(Invalid(failure))
+							Err(AllPass) => JsonText.object([("ok", "true"), ("queries", JsonText.array((decl.load)(input).map(Query.to_json)))])
+						}
+					Err(err) => invalid(err)
+				},
+			decide: |input_json, loaded_json|
+				match Codec.parse(input_json) {
+					Err(err) => invalid(err)
+					Ok(input) =>
+						match Codec.parse_lenient(loaded_json) {
+							Err(err) => internal("loaded data does not match the op's loaded type: ${describe_error(err)}")
+							Ok(loaded) =>
+								match (decl.decide)(input, loaded) {
+									Ok(decision) =>
+										JsonText.object([("ok", "true"), ("output", Json.to_str(decision.output)), ("effects", JsonText.array(decision.effects.map(Effect.to_json)))])
+									Err(err) => {
+										tag = JsonText.tag(Json.to_str(err))
+										JsonText.object([("ok", "false"), ("error", JsonText.object([("code", JsonText.str(JsonText.snake_case(tag.name))), ("detail", tag.payload)]))])
+									}
+								}
+						}
+				},
+		}
+	}
+
+	name : Op -> Str
+	name = |op| op.name
+
+	## The op descriptor as JSON (agent-contract section 1).
+	descriptor : Op -> Str
+	descriptor = |op| op.descriptor
+
+	## Input JSON -> `{"ok":true,"queries":[...]}` or `{"ok":false,"error":{...}}`.
+	load : Op, Str -> Str
+	load = |op, input_json| (op.load)(input_json)
+
+	## Input JSON, loaded JSON -> `{"ok":true,"output":...,"effects":[...]}` or an error.
+	decide : Op, Str, Str -> Str
+	decide = |op, input_json, loaded_json| (op.decide)(input_json, loaded_json)
+
+	## Contract problems across all ops: bad names, unsupported types, idempotency,
+	## duplicate names and `next` entries naming unknown ops. Empty when the app is valid.
+	check : List(Op) -> List(Str)
+	check = |ops| {
+		names = ops.map(|op| op.name)
+		own = ops.fold([], |acc, op| List.concat(acc, op.problems))
+		dupes = names.keep_if(|n| names.keep_if(|m| m == n).len() > 1).map(|n| "${n}: declared more than once")
+		unknown = ops.fold(
+			[],
+			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
+		)
+		List.concat(List.concat(own, dupes), unknown)
+	}
+}
+
+## `customer_not_found` -> `Customer not found`.
+title_of : Str -> Str
+title_of = |code| {
+	bytes = Str.to_utf8(code).map(|b| if b == '_' ' ' else b)
+	first = bytes.first() ?? 0
+	capital = if first >= 'a' and first <= 'z' first - 32 else first
+	Str.from_utf8(bytes.drop_first(1).prepend(capital)) ?? code
+}
+
+expect title_of("customer_not_found") == "Customer not found"
+
+## Ties `load`'s input to `decide`'s, and the element types of `errors` and `next` to
+## `decide`'s error type, so the compiler rejects an error tag `decide` cannot return.
+## Only the types matter.
+same_types : (input -> List(Check)), (input -> List(Query)), (input, _loaded -> Try(_decision, err)), List(err), List({ error : err, op : Str, why : Str }) -> {}
+same_types = |_, _, _, _, _| {}
+
+valid_name : Str -> Bool
+valid_name = |name| {
+	parts = Str.split_on(name, ".")
+	parts.len() >= 2 and parts.all(|p| !p.is_empty() and p.to_utf8().all(|b| (b >= 'a' and b <= 'z') or b == '_'))
+}
+
+schema_problem : Str, Str, Try(Str, Codec.Err) -> List(Str)
+schema_problem = |name, which, schema|
+	match schema {
+		Ok(_) => []
+		Err(err) => ["${name}: ${which} type has no JSON Schema (${describe_error(err)}); use records, lists, Str, Bool and numbers"]
+	}
+
+describe_error : Codec.Err -> Str
+describe_error = |err|
+	match err {
+		Invalid({ path, message }) => if path.is_empty() message else "${path}: ${message}"
+		Unsupported(why) => why
+	}
+
+## agent-contract section 4: 400 invalid_input, `path` = JSON Pointer of the first bad field.
+invalid : Codec.Err -> Str
+invalid = |err| {
+	{ path, title } = match err {
+		Invalid(invalid_value) => { path: invalid_value.path, title: invalid_value.message }
+		Unsupported(why) => { path: "", title: why }
+	}
+	JsonText.object([("ok", "false"), ("error", JsonText.object([("code", JsonText.str("invalid_input")), ("title", JsonText.str(title)), ("path", JsonText.str(path))]))])
+}
+
+internal : Str -> Str
+internal = |message| JsonText.object([("ok", "false"), ("error", JsonText.object([("code", JsonText.str("internal")), ("title", JsonText.str(message))]))])
+
+# Tests
+
+TestIn : { id : Str }
+
+test_decide : TestIn, {} -> Try({ output : { id : Str }, effects : List(Effect) }, [Gone])
+test_decide = |input, {}| Ok({ output: { id: input.id }, effects: [] })
+
+test_op = |name, effects, idempotency, next|
+	Op.define({ name, doc: "Test op.", effects, idempotency, checks: |_| [], load: |_| [], decide: test_decide, errors: [Gone], next })
+
+expect Op.check([test_op("thing.get", [Read], None, [])]) == []
+
+expect Op.check([test_op("Thing", [Read], None, [])]) == ["Thing: name must be dotted lowercase, e.g. invoice.create"]
+
+expect Op.check([test_op("thing.put", [Write], None, [])]) == ["thing.put: an op with a non-read effect needs idempotency: KeyRequired"]
+
+expect Op.check([test_op("thing.get", [Read], KeyRequired, [])]) == ["thing.get: a read-only op takes idempotency: None"]
+
+expect Op.check([test_op("thing.get", [Read], None, []), test_op("thing.get", [Read], None, [])]) == ["thing.get: declared more than once", "thing.get: declared more than once"]
+
+expect Op.check([test_op("thing.get", [Read], None, [{ error: Gone, op: "thing.find", why: "look it up" }])]) == ["thing.get: next names unknown op thing.find"]
+
+expect Op.decide(test_op("thing.get", [Read], None, []), "{\"id\":\"a\"}", "{}") == "{\"ok\":true,\"output\":{\"id\":\"a\"},\"effects\":[]}"
+
+expect Op.decide(test_op("thing.get", [Read], None, []), "{\"id\":\"a\",\"x\":1}", "{}") == "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"unknown field x\",\"path\":\"/x\"}}"
+
+expect {
+	op = Op.define({ name: "thing.get", doc: "Test op.", effects: [Read], idempotency: None, checks: |input| [Check.length("/id", input.id, 1, 3)], load: |_| [], decide: test_decide, errors: [Gone], next: [] })
+	Op.load(op, "{\"id\":\"abcd\"}") == "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"must be 1 to 3 characters, got 4\",\"path\":\"/id\"}}"
+}

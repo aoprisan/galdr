@@ -1,0 +1,121 @@
+# galdr target API (draft)
+
+Status: design target, not yet compiled. The Roc syntax follows the Roc 0.1 examples in
+`lukewilliamboswell/roc-platform-template-zig` (`|x| { … }` blocks, `match`, `Try(a, b)`,
+`?`, static dispatch such as `list.len()`, `var $x`, `for`). The first milestone is to make
+these files real and compiling; where the compiler disagrees, the compiler wins and the
+change goes in `docs/DECISIONS.md`.
+
+## 1. The boundary
+
+The host and the app talk through three **pure** entry points and JSON strings. JSON keeps
+the ABI flat (only `Str` crosses), which matters while the Roc 0.1 host ABI is young.
+
+| Export | Signature | Called |
+| --- | --- | --- |
+| `roc_describe` | `{} -> Str` | Once at startup. Returns all op descriptors as JSON. |
+| `roc_load` | `Str, Str -> Str` | Per request: op name, input JSON → queries JSON or error JSON. |
+| `roc_decide` | `Str, Str, Str -> Str` | Per request: op name, input JSON, loaded JSON → decision JSON. |
+
+The platform header has an empty `hosted {}` block. That is the security model.
+
+```roc
+platform ""
+	requires {
+		ops : List(Op)
+	}
+	exposes [Op, Query, Effect, Id, Check, Page]
+	packages {}
+	provides {
+		"roc_describe": describe_for_host,
+		"roc_load": load_for_host,
+		"roc_decide": decide_for_host,
+	}
+	hosted {}
+	targets: {
+		# copy the targets block from the template unchanged
+	}
+```
+
+## 2. Declaring an operation
+
+```roc
+app [ops] { pf: platform "../../platform/main.roc" }
+
+import pf.Op
+import pf.Query
+import pf.Effect
+import pf.Id
+import pf.Check
+
+ops : List(Op)
+ops = [
+	Op.define({
+		name: "invoice.create",
+		doc: "Create a draft invoice for an existing customer. Amounts are integer cents.",
+		effects: [Write],
+		idempotency: KeyRequired,
+		checks: |input| [Check.items("/lines", input.lines, 1, 100)],
+		load: |input| [Query.by_id("customer", input.customer_id)],
+		decide: create_invoice,
+		errors: [CustomerNotFound, CurrencyMismatch],
+		next: [
+			{ error: CustomerNotFound, op: "customer.search", why: "find the id by name or VAT code" },
+			{ error: CurrencyMismatch, op: "customer.search", why: "check the customer's currency" },
+		],
+	}),
+]
+```
+
+`Op.define` is generic over the input, output and error types and erases them to the JSON
+boundary, so `ops` can be one `List(Op)`. `errors` lists every error tag `decide` can
+return; the compiler checks each tag in `errors` and `next` against `decide`'s error type.
+An op without domain errors declares `errors: []` and uses `Op.NoErrors` as its error
+type. Optional input fields are Roc optional fields (`currency ?: Str`). `checks` states
+rules a type cannot (lengths, ranges, list sizes, allowed strings) with the JSON Pointer
+each one reports as `path` in a 400 `invalid_input`.
+`loaded` is a record: one field per query key (`by_id` gives `Try(row, [NotFound])`, `find`
+gives `List(row)`), plus `now` and `idempotency_key`, which the host adds. The working
+example is `examples/invoicing/main.roc`.
+
+## 3. The decision
+
+```roc
+Decision(out) : {
+	output : out,
+	effects : List(Effect),
+}
+
+Effect := [
+	Insert({ table : Str, id : Str, fields : Str }),
+	Update({ table : Str, id : Str, fields : Str }),
+	Delete({ table : Str, id : Str }),
+	External({ service : Str, request : Str }),
+	Money({ amount_cents : U64, currency : Str, to : Str }),
+]
+```
+
+`fields` and `request` hold JSON text. Build effects with `Effect.insert(table, id, row)`,
+`Effect.update(table, id, fields)` (sets those fields), `Effect.delete`, `Effect.external`
+and `Effect.money`; `row` is any
+record and is stored as its JSON encoding.
+
+The host rejects any effect whose class is not in the op's `effects` list, and any
+`Money` effect without an approval.
+
+## 4. Open design questions (resolve in order)
+
+1. **JSON codecs.** *Resolved (M2).* Roc 0.1 derives parsers and encoders for any type
+   from a format's methods. galdr encodes with the builtin `Json.to_str` and parses and
+   derives JSON Schemas with its own format, `platform/Codec.roc`. No generation script.
+2. **Unknown-field rejection.** *Resolved (M2).* `Codec.parse` rejects unknown fields with
+   `invalid_input` and the field's JSON Pointer; the schemas say `additionalProperties:
+   false` for hosts that check first.
+3. **Errors as tags.** *Done (M2).* Each error tag maps to a snake_case `code`
+   (`CustomerNotFound` → `customer_not_found`); a payload goes in `detail`.
+4. **Untrusted text.** *Resolved (M5).* A field typed `{ untrusted : Str }` encodes to
+   `{"untrusted": …}`, and its schema carries `"x-untrusted": true`. Wrap user-written
+   text in outputs: `name: { untrusted: c.name }`.
+5. **Pagination.** *Resolved (M5).* `Page.of(rows, id_of, cursor, limit)` returns `rows`
+   and `next_cursor`. Return `next_cursor : Str` at the top of the output (`""` on the
+   last page), and the host moves it into the envelope.

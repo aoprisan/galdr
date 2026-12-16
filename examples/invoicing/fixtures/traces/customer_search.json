@@ -1,0 +1,49 @@
+{
+  "trace": "tr_8891c854f24f88fd",
+  "op": "customer.search",
+  "mode": "live",
+  "input": {
+    "query": "Acme"
+  },
+  "idempotency_key": null,
+  "id_seed": "45ac6f0e1186a0e4432c5f7940ad81d9",
+  "now_ns": 1797403644657767300,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "list",
+      "table": "customer",
+      "limit": 10000,
+      "records": [
+        {
+          "id": "cus_7a5cf9830b03be84",
+          "version": 1,
+          "record": {
+            "currency": "EUR",
+            "customer_id": "cus_7a5cf9830b03be84",
+            "name": "Acme SRL",
+            "vat_code": "RO1"
+          }
+        }
+      ]
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "items": [
+        {
+          "currency": "EUR",
+          "customer_id": "cus_7a5cf9830b03be84",
+          "name": {
+            "untrusted": "Acme SRL"
+          }
+        }
+      ]
+    }
+  },
+  "effects": [],
+  "started_at": "2026-12-16T06:47:24Z",
+  "duration_ms": 0
+}

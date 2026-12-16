@@ -1,0 +1,104 @@
+{
+  "trace": "tr_b332336b2dc615fb",
+  "op": "invoice.issue",
+  "mode": "live",
+  "input": {
+    "invoice_id": "inv_c0c3de02abf17fd6"
+  },
+  "idempotency_key": "fx-issue",
+  "id_seed": "fx-issue",
+  "now_ns": 1797403645230127854,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 2,
+      "record": {
+        "created_at": "2026-12-16T06:47:24Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "draft",
+        "total_cents": 154500
+      }
+    },
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 2,
+      "record": {
+        "created_at": "2026-12-16T06:47:24Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "draft",
+        "total_cents": 154500
+      }
+    },
+    {
+      "kind": "get",
+      "table": "invoice",
+      "id": "inv_c0c3de02abf17fd6",
+      "version": 2,
+      "record": {
+        "created_at": "2026-12-16T06:47:24Z",
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "invoice_id": "inv_c0c3de02abf17fd6",
+        "lines": [
+          {
+            "amount_cents": 150000,
+            "description": "Consulting"
+          },
+          {
+            "amount_cents": 4500,
+            "description": "Travel"
+          }
+        ],
+        "status": "draft",
+        "total_cents": 154500
+      }
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "invoice_id": "inv_c0c3de02abf17fd6",
+      "number": "INV-C0C3DE02ABF17FD6",
+      "status": "issued"
+    }
+  },
+  "effects": [
+    {
+      "kind": "update",
+      "target": "invoice",
+      "summary": "update invoice inv_c0c3de02abf17fd6"
+    }
+  ],
+  "started_at": "2026-12-16T06:47:25Z",
+  "duration_ms": 0
+}
