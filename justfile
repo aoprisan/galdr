@@ -34,6 +34,8 @@ test: check
     just refunds-check 18078
     roc build examples/accounts/main.roc --output=accounts
     just accounts-check 18077
+    roc build examples/quotes/main.roc --output=quotes
+    just quotes-check 18076
 
 # The human-approval gate, which the contract suite cannot cover (it auto-approves):
 # without AGENT_CONTRACT_AUTO_APPROVE, invoice.issue waits for `invoicing approvals`.
@@ -116,6 +118,32 @@ accounts-check port:
       ./accounts replay "$dir/join.json" | grep -q '^same ' || { echo "accounts-check: the join does not replay"; exit 1; }
       kill $pid; wait $pid 2>/dev/null || true; rm -rf "$dir"
       echo "accounts-check ($transport): credentials, context, raw bodies, live channel, replay ok"
+    done
+
+# Sources, live topics and quiet reads end to end (examples/quotes, built as ./quotes):
+# a fake-ticks source, an mqtt sink against tests/fake_mqtt.py (port 18883, as the
+# example's config says), tests/quotes.hurl and tests/quotes_live.py, then SIGTERM
+# stops the server cleanly; on both transports.
+quotes-check port:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for transport in httpz std_io; do
+      dir=$(mktemp -d); b=http://127.0.0.1:{{port}}
+      python3 tests/fake_mqtt.py 18883 "$dir/broker.json" & broker=$!
+      PORT={{port}} GALDR_DB="$dir/app.sqlite" GALDR_TRANSPORT=$transport GALDR_LIVE_PATH=/api/v1/ws \
+        GALDR_LIVE_THROTTLE_MS=250 GALDR_LIVE_MAX_CONNECTIONS=50 GALDR_TRACE=writes GALDR_NOT_FOUND=rest ./quotes 2>"$dir/log" & pid=$!
+      trap 'kill $pid $broker 2>/dev/null || true' EXIT
+      for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' $b/health && break; sleep 0.1; done
+      hurl --test --noproxy '*' --variable base=$b tests/quotes.hurl || { cat "$dir/log"; exit 1; }
+      python3 tests/quotes_live.py $b || { cat "$dir/log"; exit 1; }
+      kill -TERM $pid
+      for _ in $(seq 50); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done
+      if kill -0 $pid 2>/dev/null; then echo "quotes-check: the server ignored SIGTERM"; exit 1; fi
+      wait $pid || { echo "quotes-check: the server exited $? on SIGTERM"; cat "$dir/log"; exit 1; }
+      kill -TERM $broker; wait $broker || true
+      jq -e '."quotes/AAPL" > 0 and ."quotes/SPY" > 0' "$dir/broker.json" >/dev/null || { echo "quotes-check: the broker got $(cat "$dir/broker.json")"; exit 1; }
+      trap - EXIT; rm -rf "$dir"
+      echo "quotes-check ($transport): sources, mqtt sink, live topics, quiet reads, SIGTERM ok"
     done
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
