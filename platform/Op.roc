@@ -43,7 +43,7 @@ Op := {
 			|error_name| {
 				code = JsonText.snake_case(error_name)
 				helpers = next.keep_if(|n| n.code == code).map(|n| JsonText.object([("op", JsonText.str(n.op)), ("why", JsonText.str(n.why))]))
-				JsonText.object([("code", JsonText.str(code)), ("next", JsonText.array(helpers))])
+				JsonText.object([("code", JsonText.str(code)), ("title", JsonText.str(title_of(code))), ("next", JsonText.array(helpers))])
 			},
 		)
 
@@ -51,8 +51,8 @@ Op := {
 			[
 				("name", JsonText.str(decl.name)),
 				("doc", JsonText.str(decl.doc)),
-				("input", input_schema ?? "{}"),
-				("output", output_schema ?? "{}"),
+				("input_schema", input_schema ?? "{}"),
+				("output_schema", output_schema ?? "{}"),
 				("errors", JsonText.array(errors_json)),
 				("effects", JsonText.array(effects.map(JsonText.str))),
 				("idempotency", JsonText.str(idempotency)),
@@ -132,6 +132,17 @@ Op := {
 		List.concat(List.concat(own, dupes), unknown)
 	}
 }
+
+## `customer_not_found` -> `Customer not found`.
+title_of : Str -> Str
+title_of = |code| {
+	bytes = Str.to_utf8(code).map(|b| if b == '_' ' ' else b)
+	first = bytes.first() ?? 0
+	capital = if first >= 'a' and first <= 'z' first - 32 else first
+	Str.from_utf8(bytes.drop_first(1).prepend(capital)) ?? code
+}
+
+expect title_of("customer_not_found") == "Customer not found"
 
 ## Ties `load`'s input to `decide`'s, and the element types of `errors` and `next` to
 ## `decide`'s error type, so the compiler rejects an error tag `decide` cannot return.
