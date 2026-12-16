@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The agent-contract suite (repo aoprisan/agents-web-framework), pinned by commit.
 contract_repo := "https://github.com/aoprisan/agents-web-framework"
-contract_ref := "7b3e004164d1e675d772473f732c7c6dc7392fb2"
+contract_ref := "296d6f0900844a3745e523923196a2e3e1054b60"
 
 default: check test
 
