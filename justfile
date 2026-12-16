@@ -49,7 +49,12 @@ bundle dir=".zig-cache/release-platform" version="0.1.0":
     out=$(blueprint run bundle -- --output-dir "{{dir}}" | tee /dev/stderr)
     archive=$(sed -n 's/^Created: //p' <<<"$out")
     name=$(basename "$archive" .tar.zst)
-    blueprint run sbom && cp dist/platform.spdx.json "{{dir}}/"
+    # scripts/sbom.roc (the template's) reads the archive from dist/ and writes dist/platform.spdx.json.
+    mkdir -p dist
+    [ "$(realpath "$(dirname "$archive")")" = "$(realpath dist)" ] || cp "$archive" dist/
+    blueprint run sbom
+    [ "$(realpath "{{dir}}")" = "$(realpath dist)" ] || cp dist/platform.spdx.json "{{dir}}/"
+    test -s "{{dir}}/platform.spdx.json"
     # Roc finds a platform URL's archive in its cache by the hash in the name.
     cache="${XDG_CACHE_HOME:-$HOME/.cache}/roc/packages/$name"
     rm -rf "$cache" && mkdir -p "$cache" && tar --zstd -xf "$archive" -C "$cache"
