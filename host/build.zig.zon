@@ -6,8 +6,8 @@
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         // Pinned by commit; see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#93a623da3085f864648bcd99857f441abeb97b7d",
-            .hash = "bifrost-0.1.0-IQychzb8AwB0vxjFJRfVlQsOQz_R0-Ctvx0UJiHLM5er",
+            .url = "git+https://github.com/aoprisan/bifrost#65a774b374d66fabc458e6146a42763aada091c9",
+            .hash = "bifrost-0.1.0-IQych-8EBACcPLhP4hqzjcbm_S959MiMCQQL2ZZjG0t1",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,
