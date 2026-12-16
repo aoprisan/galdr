@@ -7,8 +7,8 @@
         // 0.7.0 (REST routes, app backends; docs/bifrost-coordination.md).
         // Pinned by commit; see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#94c30334ad61d85cc155f372e223632dc9965e56",
-            .hash = "bifrost-0.7.0-IQych2U5CQCCwj9C3z-F5Gsbckih5T7UhHZNockNUdRG",
+            .url = "git+https://github.com/aoprisan/bifrost#c7d028e6188941d93f092f1d803d4293515b9396",
+            .hash = "bifrost-0.7.0-IQych6E7CQA8OyCEo1D1RJBWX3ahL8TOub9RF8fFFreB",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,
