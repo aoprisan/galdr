@@ -1,4 +1,4 @@
-app [ops] { pf: platform "../../platform/main.roc" }
+app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 ## A small app for accounts, kept apart from the contract's reference app: members join
 ## and get a bearer credential, read themselves through it, hear the server on the live
@@ -6,6 +6,7 @@ app [ops] { pf: platform "../../platform/main.roc" }
 ## backend needs beyond the agent contract (docs/rest-bindings.md section 9).
 
 import pf.Op
+import pf.Source
 import pf.Query
 import pf.Effect
 import pf.Check
@@ -154,3 +155,6 @@ expect {
 	Op.decide(op_named("member.join"), "{\"id\":\"ana\",\"name\":\"Ana\"}", loaded).contains("\"token\":\"abc\"")
 }
 expect Op.descriptor(op_named("member.me")).contains("\"auth\":\"required\"")
+
+sources : List(Source)
+sources = []

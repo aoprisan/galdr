@@ -1,10 +1,11 @@
-app [ops] { pf: platform "../../platform/main.roc" }
+app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 ## A small app for `Money` effects, kept apart from the contract's reference app (whose
 ## op list the agent-contract suite fixes): issued invoices are recorded directly and
 ## refunded through the host's `payments.transfer`, behind the human-approval gate.
 
 import pf.Op
+import pf.Source
 import pf.Query
 import pf.Effect
 import pf.Id
@@ -129,3 +130,6 @@ expect {
 	Op.decide(op_named("invoice.refund"), "{\"invoice_id\":\"inv_1\"}", refunded) == "{\"ok\":false,\"error\":{\"code\":\"already_refunded\",\"detail\":null}}"
 }
 expect Op.descriptor(op_named("invoice.refund")).contains("\"effects\":[\"write\",\"money\"]")
+
+sources : List(Source)
+sources = []

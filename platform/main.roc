@@ -1,13 +1,16 @@
 platform ""
 	requires {
-		ops : List(Op)
+		ops : List(Op),
+		sources : List(Source),
 	}
-	exposes [Op, Query, Effect, Id, Check, Page]
+	exposes [Op, Query, Effect, Id, Check, Page, Source]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
 		"roc_load": load_for_host,
 		"roc_decide": decide_for_host,
+		"roc_ingest_load": ingest_load_for_host,
+		"roc_ingest": ingest_for_host,
 	}
 	hosted {}
 	targets: {
@@ -26,6 +29,7 @@ import Effect
 import Id
 import Check
 import Page
+import Source
 import JsonText
 
 ## Every op descriptor, plus contract problems, as JSON. Called once by the host at
@@ -40,7 +44,8 @@ describe_for_host = |{}|
 			("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
 			("http", JsonText.array(ops.keep_oks(Op.http_json))),
 			("context", JsonText.array(ops.keep_oks(Op.context_json))),
-			("problems", JsonText.array(Op.check(ops).map(JsonText.str))),
+			("sources", JsonText.array(sources.map(Source.descriptor))),
+			("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
 		],
 	)
 
@@ -59,6 +64,25 @@ decide_for_host = |name, input, loaded|
 		Ok(op) => Op.decide(op, input, loaded)
 		Err(NotFound) => unknown_op(name)
 	}
+
+## Source name, event JSON -> queries JSON, or error JSON.
+ingest_load_for_host : Str, Str -> Str
+ingest_load_for_host = |name, event|
+	match sources.find_first(|s| Source.name(s) == name) {
+		Ok(source) => Source.load(source, event)
+		Err(NotFound) => unknown_source(name)
+	}
+
+## Source name, event JSON, loaded JSON -> effects JSON, or error JSON.
+ingest_for_host : Str, Str, Str -> Str
+ingest_for_host = |name, event, loaded|
+	match sources.find_first(|s| Source.name(s) == name) {
+		Ok(source) => Source.ingest(source, event, loaded)
+		Err(NotFound) => unknown_source(name)
+	}
+
+unknown_source : Str -> Str
+unknown_source = |name| JsonText.object([("ok", "false"), ("error", JsonText.object([("code", JsonText.str("unknown_source")), ("title", JsonText.str("No source named ${name}"))]))])
 
 find : Str -> Try(Op, [NotFound])
 find = |name| ops.find_first(|op| Op.name(op) == name)
