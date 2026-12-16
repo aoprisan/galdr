@@ -1,5 +1,5 @@
 {
-  "trace": "tr_aa91607dcae58f51",
+  "trace": "tr_89687b94e60122b7",
   "op": "invoice.create",
   "mode": "live",
   "input": {
@@ -17,7 +17,7 @@
   },
   "idempotency_key": "fx-inv",
   "id_seed": "fx-inv",
-  "now_ns": 1797403644758356641,
+  "now_ns": 1797415352083519134,
   "replayable": true,
   "reads": [
     {
@@ -55,6 +55,6 @@
       "summary": "insert invoice inv_c0c3de02abf17fd6"
     }
   ],
-  "started_at": "2026-12-16T06:47:24Z",
+  "started_at": "2026-12-16T10:02:32Z",
   "duration_ms": 0
 }

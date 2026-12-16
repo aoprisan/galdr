@@ -1,5 +1,5 @@
 {
-  "trace": "tr_b8f25f7beb44c2b2",
+  "trace": "tr_2dc696348742d733",
   "op": "customer.create",
   "mode": "live",
   "input": {
@@ -9,7 +9,7 @@
   },
   "idempotency_key": "fx-cus-2",
   "id_seed": "fx-cus-2",
-  "now_ns": 1797403644463354234,
+  "now_ns": 1797415351720619393,
   "replayable": true,
   "reads": [
     {
@@ -36,6 +36,6 @@
     "code": "duplicate_vat_code"
   },
   "effects": [],
-  "started_at": "2026-12-16T06:47:24Z",
+  "started_at": "2026-12-16T10:02:31Z",
   "duration_ms": 0
 }
