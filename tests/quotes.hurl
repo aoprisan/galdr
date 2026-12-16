@@ -52,6 +52,10 @@ POST {{base}}/op/stream.subscribe
 Idempotency-Key: k1
 {"symbols":["AAPL"]}
 HTTP 404
+[Asserts]
+jsonpath "$.error.code" == "unknown_op"
+jsonpath "$.error.next[*].op" not contains "stream.subscribe"
+jsonpath "$.error.next[*].op" not contains "stream.connect"
 
 GET {{base}}/_agent/ops
 HTTP 200
