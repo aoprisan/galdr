@@ -3,8 +3,6 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # The agent-contract suite (repo aoprisan/agents-web-framework), pinned by commit.
 contract_repo := "https://github.com/aoprisan/agents-web-framework"
 contract_ref := "7b3e004164d1e675d772473f732c7c6dc7392fb2"
-# Suite files galdr passes so far; `just test` runs them. Grows with each milestone.
-contract_passing := "03-envelope 04-errors 05-plan-commit"
 
 default: check test
 
@@ -28,7 +26,7 @@ test: check
       grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
       grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
     just contract-fetch
-    just serve-and-hurl 18080 $(for f in {{contract_passing}}; do printf '.contract/tests/%s.hurl ' "$f"; done)
+    just serve-and-hurl 18080 .contract/tests/*.hurl
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 serve-and-hurl port +files:
