@@ -1,0 +1,85 @@
+name: release
+
+# Follows roc-platform-template-zig's release flow, trimmed to galdr's needs:
+# `just bundle` builds the host for every target, bundles the platform with the
+# template's scripts/bundle.roc, writes the SPDX SBOM, then builds the invoicing app
+# from the bundle and runs the fixtures and the whole agent-contract suite on it.
+#
+# - push to main: dry run (bundle + gate, nothing published)
+# - workflow_dispatch with a version, from main: publishes GitHub Release v<version>
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without the v, e.g. 0.1.0"
+        required: true
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version || '0.0.1-dryrun' }}
+      PUBLISH: ${{ github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Refuse releases off main
+        if: env.PUBLISH == 'true' && github.ref != 'refs/heads/main'
+        run: echo "releases are cut from main" && exit 1
+      - name: Validate version
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "bad version $VERSION"; exit 1; }'
+      - uses: actions/checkout@v4
+      - uses: extractions/setup-just@v2
+      - uses: gacts/install-hurl@v1
+      - id: pin
+        name: Read pinned Roc nightly
+        run: echo "tag=$(tr -d '[:space:]' < .roc-version)" >> "$GITHUB_OUTPUT"
+      - uses: roc-lang/setup-roc@dd81390553b0a1236aedb61cdd4c0ed7cf7eaec4
+        with:
+          version: nightly
+          nightly-tag: ${{ steps.pin.outputs.tag }}
+      - uses: lukewilliamboswell/roc-automation/actions/setup-blueprint@86da266d92548efca10d67361fe1a2ec3436b72a
+        with:
+          version: "0.13.0"
+      - uses: actions/cache@v4
+        with:
+          path: .zig-cache/linker-inputs
+          key: linker-inputs-${{ runner.os }}-${{ hashFiles('link-inputs.lock.json') }}
+      - name: Linker inputs
+        run: blueprint run fetch-link-inputs
+      - name: Test
+        run: just test
+      - name: Bundle and gate
+        run: just bundle dist/release "$VERSION" | tee bundle.log
+      - name: Checksums
+        working-directory: dist/release
+        run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galdr-platform-${{ env.VERSION }}
+          path: dist/release
+      - uses: actions/attest-build-provenance@v2
+        if: env.PUBLISH == 'true'
+        with:
+          subject-path: dist/release/*.tar.zst
+      - name: Publish GitHub Release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(sed -n 's/^platform: //p' bundle.log)
+          {
+            echo "galdr v$VERSION: an agent-native web platform for Roc, with a Zig host."
+            echo
+            echo '```roc'
+            echo "app [ops] { pf: platform \"$url\" }"
+            echo '```'
+            echo
+            echo "Targets: x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl (no Windows yet)."
+            echo "Roc nightly: $(cat .roc-version). Passes the agent-contract suite at the commit pinned in the justfile."
+          } > notes.md
+          gh release create "v$VERSION" dist/release/* --target "$GITHUB_SHA" --title "galdr v$VERSION" --notes-file notes.md
