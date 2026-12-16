@@ -1,0 +1,53 @@
+# Releasing galdr
+
+galdr ships as a Roc platform bundle (`<hash>.tar.zst`) on GitHub Releases. The flow is
+roc-platform-template-zig's, trimmed to what galdr needs.
+
+## Local dry run
+
+```bash
+blueprint run fetch-link-inputs
+```
+
+```bash
+just bundle
+```
+
+`just bundle [dir] [version]`, with defaults `.zig-cache/release-platform` and `0.1.0`:
+
+1. `blueprint run build-release` builds `libhost.a` for every bundle target.
+2. `blueprint run script-tests` runs the expects in `scripts/src/Bundle.roc`.
+3. `blueprint run bundle` runs the template's `scripts/bundle.roc` with `roc-stable`.
+   It checks the linker inputs against `link-inputs.lock.json`, stages an explicit
+   inventory (the `platform/*.roc` modules, each target's host library and locked linker
+   inputs, their licenses and sources, and `LICENSE`), and runs `roc bundle`.
+4. `blueprint run sbom` writes the SPDX SBOM next to the archive.
+5. The release gate: it unpacks the archive into the Roc package cache under its hash,
+   then builds the invoicing app from the **release URL** the way a user's app would.
+   The x64 and arm64 musl builds must both succeed, and the x64 binary runs
+   `--check-host`, the replay fixtures and the whole agent-contract suite.
+
+The last line printed is the platform URL for the app header:
+
+```roc
+app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
+```
+
+The archive name is a content hash. The same sources and toolchain give the same name.
+
+## Targets
+
+x64mac, arm64mac, x64musl, x64v1musl, arm64musl and arm64v1musl. There is no x64win: the
+host compiles SQLite, which needs libc headers that Zig does not ship for the msvc ABI
+(DECISIONS, M3).
+
+## Publishing
+
+`.github/workflows/release.yml` runs `just test` and then `just bundle` on every push to
+`main`, as a dry run that publishes nothing. To cut a release, run the workflow
+manually (workflow_dispatch) on `main` with a version such as `0.1.0`. It:
+
+- creates the tag `v<version>` at the commit it built;
+- uploads the archive, the SBOM and `SHA256SUMS`;
+- attests build provenance for the archive;
+- writes release notes that carry the platform URL.

@@ -2,6 +2,21 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M7 release flow. galdr reuses the template's `scripts/bundle.roc`,
+  `scripts/sbom.roc` and their `src/Bundle.roc`/`src/Sbom.roc`, run by the template's
+  tooling nightly (`roc-stable`, `nightly-2026-10-09-258ab27`) with basic-cli 0.25.0.
+  There are three changes. `zig build` gets `--build-file host/build.zig`, because
+  galdr's build.zig is under `host/`. `bundle_targets` drops x64win, because the host
+  is not built for it (M3). The SBOM is named `galdr`.
+- 2026-12-16: The release workflow does not use the template's `release-package` or
+  roc-automation publish/docs-deploy steps. Those package example archives and a docs
+  site that galdr does not have. galdr's gate is stronger for its purpose: the invoicing
+  app is built from the bundle through its release URL, then must replay the fixtures and
+  pass the whole contract suite before anything is published (`just bundle`,
+  `docs/release.md`).
+- 2026-12-16: The `roc-stable` entries in `Blueprint.lock` are copied verbatim from the
+  template's lock, for the same proxy reason as the Zig entries.
+
 - 2026-12-16: M6 replay uses bifrost_host's trace replay. It reads the replay record
   (`GET /_agent/trace/{id}/replay`), seeds an in-memory store with the records the call
   read, and runs the op again, through `load`, the queries and `decide`, with the

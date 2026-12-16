@@ -37,5 +37,6 @@ reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).
 Pre-alpha. `just example` serves the reference invoicing app on :8080, and it passes the
 whole agent-contract suite. `just dev` is the edit-rebuild-restart loop, and
 `invoicing replay` checks a change against recorded calls (`docs/dev-loop.md`).
+`just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.
