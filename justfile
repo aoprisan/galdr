@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The agent-contract suite (repo aoprisan/agents-web-framework), pinned by commit.
 contract_repo := "https://github.com/aoprisan/agents-web-framework"
-contract_ref := "7b3e004164d1e675d772473f732c7c6dc7392fb2"
+contract_ref := "296d6f0900844a3745e523923196a2e3e1054b60"
 
 default: check test
 
@@ -25,9 +25,39 @@ test: check
     out=$(./invoicing --describe); \
       grep -q '"name":"invoice.create"' <<<"$out" || { echo "host did not print the invoicing descriptors"; exit 1; }; \
       grep -q '"problems":\[\]' <<<"$out" || { echo "contract problems: $out"; exit 1; }
-    AGENT_CONTRACT_AUTO_APPROVE=1 ./invoicing replay examples/invoicing/fixtures/traces/*.json
+    ./invoicing replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
     just serve-and-hurl 18080 .contract/tests/*.hurl
+    just approvals-check 18079
+
+# The human-approval gate, which the contract suite cannot cover (it auto-approves):
+# without AGENT_CONTRACT_AUTO_APPROVE, invoice.issue waits for `invoicing approvals`.
+approvals-check port:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d); db="$dir/app.sqlite"; b=http://127.0.0.1:{{port}}
+    PORT={{port}} GALDR_DB="$db" ./invoicing 2>"$dir/log" & pid=$!
+    trap 'kill $pid 2>/dev/null; rm -rf "$dir"' EXIT
+    for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' $b/_agent/ops && break; sleep 0.1; done
+    post() { curl -s --noproxy '*' -X POST "$b$1" -H "Idempotency-Key: $2" -d "$3"; }
+    fail() { echo "approvals-check: $1" >&2; exit 1; }
+    cus=$(post /op/customer.create c1 '{"name":"Gate SRL","currency":"EUR"}' | jq -r .data.customer_id)
+    for n in 1 2; do
+      inv[$n]=$(post /op/invoice.create i$n "{\"customer_id\":\"$cus\",\"lines\":[{\"description\":\"x\",\"amount_cents\":100}]}" | jq -r .data.invoice_id)
+      res=$(post /op/invoice.issue s$n "{\"invoice_id\":\"${inv[$n]}\"}")
+      [ "$(jq -r .error.code <<<"$res")" = approval_required ] || fail "issue was not gated: $res"
+      ap[$n]=$(jq -r .approval <<<"$res" | sed 's|.*/||')
+    done
+    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" = 2 ] || fail "approvals list"
+    GALDR_DB="$db" ./invoicing approvals approve "${ap[1]}" "totals checked" | jq -e '.status == "approved" and .response.data.status == "issued" and .reason.untrusted == "totals checked"' >/dev/null || fail "approve"
+    GALDR_DB="$db" ./invoicing approvals reject "${ap[2]}" | jq -e '.status == "rejected" and (has("response") | not)' >/dev/null || fail "reject"
+    ! GALDR_DB="$db" ./invoicing approvals approve "${ap[2]}" 2>/dev/null || fail "a decided approval was decided again"
+    get() { post /op/invoice.get "" "{\"invoice_id\":\"$1\"}" | jq -r .data.status; }
+    [ "$(get "${inv[1]}")" = issued ] && [ "$(get "${inv[2]}")" = draft ] || fail "invoice states after the decisions"
+    [ "$(post /op/invoice.issue s1 "{\"invoice_id\":\"${inv[1]}\"}" | jq -r .data.status)" = issued ] || fail "retry after approval"
+    [ "$(post /op/invoice.issue s2 "{\"invoice_id\":\"${inv[2]}\"}" | jq -r .error.code)" = approval_required ] || fail "retry after rejection"
+    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" = 0 ] || fail "nothing should be pending"
+    echo "approvals-check: gate, approve, reject and retries ok"
 
 # Serve ./invoicing on a fresh database on `port` and run Hurl files against it
 serve-and-hurl port +files:
@@ -64,7 +94,7 @@ bundle dir=".zig-cache/release-platform" version="0.1.0":
     roc build "$app/main.roc" --output="$app/invoicing"
     roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
     "$app/invoicing" --check-host
-    AGENT_CONTRACT_AUTO_APPROVE=1 "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
+    "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
     GALDR_BIN="$app/invoicing" just serve-and-hurl 18081 .contract/tests/*.hurl
     echo "platform: $url"
@@ -101,6 +131,8 @@ record-fixtures port="18099":
     call invoice_create_currency_mismatch invoice.create fx-inv-usd '{"customer_id":"'"$cus"'","currency":"USD","lines":[{"description":"a","amount_cents":1}]}' >/dev/null
     call invoice_get invoice.get - '{"invoice_id":"'"$inv"'"}' >/dev/null
     call invoice_list invoice.list - '{"customer_id":"'"$cus"'","limit":1}' >/dev/null
+    # A job op decides synchronously in plan mode; a live call only queues the job.
+    call invoice_totals_plan 'invoice.totals?mode=plan' - '{"customer_id":"'"$cus"'"}' >/dev/null
     call invoice_issue invoice.issue fx-issue '{"invoice_id":"'"$inv"'"}' >/dev/null
     call invoice_issue_already_issued invoice.issue fx-issue-2 '{"invoice_id":"'"$inv"'"}' >/dev/null
     ls "$out"

@@ -34,6 +34,11 @@ pub const OpInfo = struct {
     /// The output has a top-level `next_cursor` (`Page`): the host moves it to the
     /// envelope.
     pages: bool,
+    /// The descriptor says `"job": true` (`Op.job`): a live call runs in the background.
+    job: bool = false,
+    /// The op's `money` and `irreversible` classes: a live call waits for a human
+    /// approval (bifrost's gate) unless the app runs with auto-approve.
+    gated: []const host.EffectKind = &.{},
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -47,13 +52,6 @@ pub const max_ops = 256;
 
 var g_ops: []const OpInfo = &.{};
 var g_runtime: Runtime = undefined;
-var g_options: Options = .{};
-
-pub const Options = struct {
-    /// AGENT_CONTRACT_AUTO_APPROVE: ops with a `money` or `irreversible` effect run
-    /// without a human approval. Set by the conformance suite only.
-    auto_approve: bool = false,
-};
 
 /// The parsed output of `roc_describe`.
 pub const App = struct {
@@ -97,6 +95,10 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             e.* = .{ .code = code, .title = if (strField(ev, "title")) |t| t else try titleOf(gpa, code), .next = next };
         }
         const pages = try liftCursor(gpa, d);
+        var gated: std.ArrayList(host.EffectKind) = .empty;
+        if (classes.contains(.money)) try gated.append(gpa, .money);
+        if (classes.contains(.irreversible)) try gated.append(gpa, .irreversible);
+        const job = if (d.object.get("job")) |j| (if (j == .bool) j.bool else return error.InvalidDescribe) else false;
         const doc_json = std.json.Stringify.valueAlloc(gpa, d, .{}) catch return error.OutOfMemory;
         op.* = .{
             .name = name,
@@ -106,6 +108,8 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             .json = doc_json,
             .value = d,
             .pages = pages,
+            .job = job,
+            .gated = gated.items,
         };
         desc.* = .{ .name = name, .json = doc_json };
     }
@@ -159,14 +163,15 @@ var route_table: [max_ops]host.Route = undefined;
 
 /// Install the op table and runtime, and return one route per op. Call once before
 /// serving (not thread-safe); the routes read the installed table.
-pub fn install(app: App, runtime: Runtime, options: Options) []const host.Route {
+pub fn install(app: App, runtime: Runtime) []const host.Route {
     g_ops = app.ops;
     g_runtime = runtime;
-    g_options = options;
     for (app.ops, 0..) |op, i| route_table[i] = .{
         .name = op.name,
         .call = trampolines[i],
         .idempotency_key_required = op.key_required,
+        .gated_effects = op.gated,
+        .job = op.job,
     };
     return route_table[0..app.ops.len];
 }
@@ -190,8 +195,8 @@ const trampolines = blk: {
 /// `runtime` with the recorded input, idempotency key and clock, and the decision is
 /// compared with the recorded one. Run it on a deterministic `io` (`host.Sim`) so plan
 /// tokens and expiry are reproducible; they are not part of the decision anyway.
-pub fn replay(io: std.Io, app: App, runtime: Runtime, options: Options, arena: std.mem.Allocator, record_json: []const u8) !host.Replayed {
-    return host.replay(io, install(app, runtime, options), arena, record_json);
+pub fn replay(io: std.Io, app: App, runtime: Runtime, arena: std.mem.Allocator, record_json: []const u8) !host.Replayed {
+    return host.replay(io, install(app, runtime), arena, record_json);
 }
 
 /// One call: never fails; every failure is a Problem.
@@ -207,12 +212,8 @@ const RunError = error{ OutOfMemory, StoreFailed };
 fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     const arena = c.arena;
 
-    // 0. approval: there is no approval flow yet, so such ops run only when auto-approved.
-    if ((op.classes.contains(.money) or op.classes.contains(.irreversible)) and !g_options.auto_approve) {
-        var p = host.Problem.framework(501, "not_implemented", "Human approval is not implemented yet");
-        p.detail = try std.fmt.allocPrint(arena, "\"{s}\" has a money or irreversible effect and needs an approval; galdr has no approval flow yet, so it runs such ops only with AGENT_CONTRACT_AUTO_APPROVE=1", .{op.name});
-        return .{ .err = p };
-    }
+    // Approvals (money, irreversible) are bifrost's gate: by the time this runs live,
+    // a human approved the call or the app auto-approves (`OpInfo.gated`).
 
     // 1. load: input -> queries.
     const load_json = try g_runtime.load(g_runtime.ctx, arena, op.name, c.body);
@@ -220,6 +221,8 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     if (!load.ok) return .{ .err = try problemFrom(arena, op, load.value) };
     const queries = field(load.value, "queries") orelse return .{ .err = internal("roc_load returned no queries", false) };
     if (queries != .array) return .{ .err = internal("roc_load queries is not a list", false) };
+    // A job's input check before it is queued: `load` parsed and checked the input.
+    if (c.validate_only) return .{ .ok = .{ .data = "null" } };
 
     // 2. run the queries; build `loaded`.
     var aw: std.Io.Writer.Allocating = .init(arena);
@@ -473,7 +476,8 @@ const fake_describe =
     \\{"name":"t.find","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[]},
     \\{"name":"t.sneaky","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[]},
     \\{"name":"t.all","doc":"","input_schema":{},"output_schema":{"type":"object","properties":{"rows":{},"next_cursor":{"type":"string"}},"required":["rows","next_cursor"]},"effects":["read"],"idempotency":"none","errors":[]},
-    \\{"name":"t.seal","doc":"","input_schema":{},"output_schema":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]}
+    \\{"name":"t.seal","doc":"","input_schema":{},"output_schema":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]},
+    \\{"name":"t.count","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[],"job":true}
     \\],"problems":[]}
 ;
 
@@ -486,6 +490,10 @@ const fake = struct {
                 return "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"missing required field id\",\"path\":\"/id\"}}";
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"queries\":[{{\"kind\":\"by_id\",\"key\":\"row\",\"table\":\"t\",\"id\":\"{s}\"}}]}}", .{id});
         }
+        if (std.mem.eql(u8, op, "t.count")) return if (v != .object)
+            "{\"ok\":false,\"error\":{\"code\":\"invalid_input\",\"title\":\"expected an object\",\"path\":\"\"}}"
+        else
+            "{\"ok\":true,\"queries\":[{\"kind\":\"all\",\"key\":\"rows\",\"table\":\"t\"}]}";
         if (std.mem.eql(u8, op, "t.all")) return "{\"ok\":true,\"queries\":[{\"kind\":\"all\",\"key\":\"rows\",\"table\":\"t\"}]}";
         if (std.mem.eql(u8, op, "t.seal")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"queries\":[{{\"kind\":\"by_id\",\"key\":\"row\",\"table\":\"t\",\"id\":\"{s}\"}}]}}", .{strField(v, "id") orelse ""});
@@ -510,6 +518,9 @@ const fake = struct {
             const v = std.json.parseFromSliceLeaky(std.json.Value, arena, input, .{}) catch unreachable;
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{}},\"effects\":[{{\"kind\":\"update\",\"table\":\"t\",\"id\":\"{s}\",\"fields\":{{\"sealed\":true}}}}]}}", .{strField(v, "id").?});
         }
+        if (std.mem.eql(u8, op, "t.count")) {
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"n\":{d}}},\"effects\":[]}}", .{field(l, "rows").?.array.items.len});
+        }
         if (std.mem.eql(u8, op, "t.find") or std.mem.eql(u8, op, "t.all")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"rows\":{s}{s}}},\"effects\":[]}}", .{
                 try std.json.Stringify.valueAlloc(arena, field(l, "rows").?, .{}),
@@ -526,10 +537,10 @@ const Harness = struct {
     app: host.App,
 
     fn init(h: *Harness) !void {
-        return h.initWith(.{});
+        return h.initWith(false);
     }
 
-    fn initWith(h: *Harness, options: Options) !void {
+    fn initWith(h: *Harness, auto_approve: bool) !void {
         h.arena_state = .init(testing.allocator);
         const a = h.arena_state.allocator();
         const described = try parseDescribe(a, fake_describe);
@@ -537,8 +548,9 @@ const Harness = struct {
         g_fixed_now = "2026-12-15T12:00:00Z";
         h.app = .{
             .io = testing.io,
-            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, options),
+            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
             .store = &h.store,
+            .auto_approve = auto_approve,
             .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
         };
     }
@@ -578,13 +590,17 @@ test "parseDescribe reads classes, idempotency and errors" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const app = try parseDescribe(arena_state.allocator(), fake_describe);
-    try testing.expectEqual(@as(usize, 5), app.ops.len);
+    try testing.expectEqual(@as(usize, 6), app.ops.len);
     try testing.expect(app.ops[0].key_required and app.ops[0].classes.contains(.write));
     try testing.expectEqualStrings("t.find", app.ops[0].errors[0].next[0].op);
     try testing.expect(!app.ops[1].key_required);
     try testing.expect(std.mem.startsWith(u8, app.ops_index, "[{\"name\":\"t.put\""));
     try testing.expectEqualStrings("Already exists", app.ops[0].errors[0].title);
     try testing.expect(app.ops[3].pages and !app.ops[0].pages);
+    // Jobs and the approval gate come from the descriptor's `job` and effect classes.
+    try testing.expect(app.ops[5].job and !app.ops[0].job);
+    try testing.expectEqualSlices(host.EffectKind, &.{.irreversible}, app.ops[4].gated);
+    try testing.expectEqual(@as(usize, 0), app.ops[0].gated.len);
     try testing.expectError(error.InvalidDescribe, parseDescribe(arena_state.allocator(), "{\"ops\":[{}]}"));
 }
 
@@ -684,7 +700,7 @@ test "an effect outside the declared classes is refused and nothing is written" 
 
 test "all queries; updates merge fields; irreversible ops need approval" {
     var h: Harness = undefined;
-    try h.initWith(.{ .auto_approve = true });
+    try h.initWith(true);
     defer h.deinit();
     try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.put", "", "k1", "{\"id\":\"x\",\"name\":\"a\"}")).status);
     try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.put", "", "k2", "{\"id\":\"y\",\"name\":\"b\"}")).status);
@@ -705,9 +721,48 @@ test "all queries; updates merge fields; irreversible ops need approval" {
     var strict: Harness = undefined;
     try strict.init();
     defer strict.deinit();
-    const refused = try strict.post("/op/t.seal", "", "k1", "{\"id\":\"x\"}");
-    try testing.expectEqual(@as(u16, 501), refused.status);
-    try testing.expectEqualStrings("not_implemented", errCode(refused));
+    _ = try strict.post("/op/t.put", "", "k1", "{\"id\":\"x\",\"name\":\"a\"}");
+    const asked = try strict.post("/op/t.seal", "", "k2", "{\"id\":\"x\"}");
+    try testing.expectEqual(@as(u16, 202), asked.status);
+    try testing.expectEqualStrings("approval_required", errCode(asked));
+    const url = strField(asked.v, "approval").?;
+    try testing.expect(std.mem.startsWith(u8, url, "/_agent/approvals/ap_"));
+    // Nothing applied while pending; approving runs the call and stores its envelope.
+    const sa = strict.arena_state.allocator();
+    try testing.expectEqualStrings("pending", strField((try strict.get(url)).v, "status").?);
+    _ = try strict.app.decide(sa, url["/_agent/approvals/".len..], true, "ok by me");
+    const decided = (try strict.get(url)).v;
+    try testing.expectEqualStrings("approved", strField(decided, "status").?);
+    try testing.expectEqual(true, field(field(decided, "response").?, "ok").?.bool);
+    const sealed = field(field((try strict.post("/op/t.find", "", null, "{\"name\":\"a\"}")).v, "data").?, "rows").?.array.items;
+    try testing.expectEqual(true, field(sealed[0], "sealed").?.bool);
+}
+
+test "job ops: input checked at once, then queued and run in the background" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.arena_state.allocator();
+    _ = try h.post("/op/t.put", "", "k1", "{\"id\":\"x\",\"name\":\"a\"}");
+    try testing.expectEqual(true, field((try h.get("/_agent/ops/t.count")).v, "job").?.bool);
+
+    const bad = try h.post("/op/t.count", "", null, "[]");
+    try testing.expectEqual(@as(u16, 400), bad.status);
+    try testing.expectEqualStrings("invalid_input", errCode(bad));
+
+    const plan = try h.post("/op/t.count", "mode=plan", null, "{}");
+    try testing.expectEqual(@as(u16, 200), plan.status);
+    try testing.expectEqual(@as(i64, 1), field(field(plan.v, "data").?, "n").?.integer);
+
+    const started = try h.post("/op/t.count", "", "j1", "{}");
+    try testing.expectEqual(@as(u16, 202), started.status);
+    try testing.expectEqualStrings("job_started", errCode(started));
+    const url = strField(started.v, "job").?;
+    try testing.expectEqual(@as(usize, 1), try h.app.runJobs(testing.allocator));
+    const done = (try h.get(url)).v;
+    try testing.expectEqualStrings("succeeded", strField(done, "status").?);
+    try testing.expectEqual(@as(i64, 1), field(field(field(done, "response").?, "data").?, "n").?.integer);
+    _ = a;
 }
 
 test "replay: a recorded call decides the same; a changed decide diverges" {
@@ -723,7 +778,7 @@ test "replay: a recorded call decides the same; a changed decide diverges" {
 
     for ([_]Harness.Res{ put, dup, found }) |r| {
         const rec = try h.getRaw(try std.fmt.allocPrint(a, "/_agent/trace/{s}/replay", .{strField(r.v, "trace").?}));
-        const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = fake.decide }, .{}, a, rec);
+        const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = fake.decide }, a, rec);
         try testing.expect(got.same);
     }
 
@@ -734,7 +789,7 @@ test "replay: a recorded call decides the same; a changed decide diverges" {
         }
     };
     const rec = try h.getRaw(try std.fmt.allocPrint(a, "/_agent/trace/{s}/replay", .{strField(found.v, "trace").?}));
-    const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = changed.decide }, .{}, a, rec);
+    const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = changed.decide }, a, rec);
     try testing.expect(!got.same);
     try testing.expect(std.mem.indexOf(u8, got.recorded, "\"name\":\"a\"") != null);
     try testing.expectEqualStrings("{\"status\":200,\"ok\":true,\"data\":{\"rows\":[]}}", got.replayed);

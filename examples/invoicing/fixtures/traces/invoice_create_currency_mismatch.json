@@ -1,5 +1,5 @@
 {
-  "trace": "tr_285cf95b41c25086",
+  "trace": "tr_9adc5ccecb7b63a2",
   "op": "invoice.create",
   "mode": "live",
   "input": {
@@ -14,7 +14,7 @@
   },
   "idempotency_key": "fx-inv-usd",
   "id_seed": "fx-inv-usd",
-  "now_ns": 1797403644956709720,
+  "now_ns": 1797415352330200195,
   "replayable": true,
   "reads": [
     {
@@ -36,6 +36,6 @@
     "code": "currency_mismatch"
   },
   "effects": [],
-  "started_at": "2026-12-16T06:47:24Z",
+  "started_at": "2026-12-16T10:02:32Z",
   "duration_ms": 0
 }

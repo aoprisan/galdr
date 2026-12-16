@@ -1,7 +1,9 @@
 # Coordination with bifrost
 
 galdr's host depends on `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost),
-pinned in `host/build.zig.zon` to tag `v0.1.1` (`9051a4e`). That tag contains
+pinned in `host/build.zig.zon` to tag `v0.2.0` (`985ed33`), for agent-contract v0.2.0:
+human approvals, jobs, cost budgets and outside calls (section 7). galdr v0.1.0 shipped
+on tag `v0.1.1` (`9051a4e`), which contains
 aoprisan/bifrost#3 (`ce63a31`), which brought branch `claude/galdr-aarch64-zig0170`
 (bifrost v0.1.0 plus the fixes below) into `main`, and the work merged later from
 `claude/sharp-bell-1wjfen` (aoprisan/bifrost#6). The fixes were first
@@ -45,7 +47,7 @@ Galdr passes the pinned agent-contract suite only with these host changes:
 
 M6 added `Call.now_ns`, the call's clock reading. It is recorded in the replay record and handed back on replay, so galdr's `now` replays exactly (`65a774b`, merged to `main` in aoprisan/bifrost#3).
 
-## 6. Merge or tag the work branch: done, tag `v0.1.1`
+## 6. Merge or tag the work branch: done, tags `v0.1.1` and `v0.2.0`
 
 The fixes are merged into `main` (aoprisan/bifrost#3), and galdr pins the release tag
 `v0.1.1`. galdr's whole test suite (Roc tests, host tests, replays, the 9 contract files)
@@ -53,3 +55,18 @@ also passed against `main` at `e87c13f`. That commit differs from the tag only i
 the package version string and bifrost's own contract builder, which galdr does not use.
 The tag's `build.zig.zon` still says version `0.1.0` (bifrost `e649f68`), so the Zig
 package hash starts `bifrost-0.1.0-`.
+
+## 7. v0.2.0: approvals, jobs, cost budgets, outside calls
+
+galdr moved to `v0.2.0` with no change to bifrost. galdr uses:
+
+- **Approvals.** `Route.gated_effects` is set from an op's `money` and `irreversible`
+  classes, and `App.auto_approve` from `AGENT_CONTRACT_AUTO_APPROVE`. Humans decide
+  through `App.approvals` and `App.decide` (`invoicing approvals ...`).
+- **Jobs.** `Route.job` comes from the descriptor's `job`. `Call.validate_only` stops
+  after `load`, which parses and checks the input. The transport's worker runs queued
+  jobs. `App.jobs` and `App.cancelJob` back `invoicing jobs ...`.
+
+Not used yet: cost budgets (`Route.cost`, `ServeOptions.cost_budget`) and outside
+calls (`Tx.external`, `ServeOptions.externals`). galdr still answers 501 for `External`
+and `Money` effects.

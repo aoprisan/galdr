@@ -1,0 +1,67 @@
+{
+  "trace": "tr_30b1d43d9fc58c20",
+  "op": "invoice.totals",
+  "mode": "plan",
+  "input": {
+    "customer_id": "cus_7a5cf9830b03be84"
+  },
+  "idempotency_key": null,
+  "id_seed": "551f2bdfb905e5099670f09550a90b1f",
+  "now_ns": 1797415352754461668,
+  "replayable": true,
+  "reads": [
+    {
+      "kind": "get",
+      "table": "customer",
+      "id": "cus_7a5cf9830b03be84",
+      "version": 1,
+      "record": {
+        "currency": "EUR",
+        "customer_id": "cus_7a5cf9830b03be84",
+        "name": "Acme SRL",
+        "vat_code": "RO1"
+      }
+    },
+    {
+      "kind": "list",
+      "table": "invoice",
+      "limit": 10000,
+      "records": [
+        {
+          "id": "inv_c0c3de02abf17fd6",
+          "version": 2,
+          "record": {
+            "created_at": "2026-12-16T10:02:32Z",
+            "currency": "EUR",
+            "customer_id": "cus_7a5cf9830b03be84",
+            "invoice_id": "inv_c0c3de02abf17fd6",
+            "lines": [
+              {
+                "amount_cents": 150000,
+                "description": "Consulting"
+              },
+              {
+                "amount_cents": 4500,
+                "description": "Travel"
+              }
+            ],
+            "status": "draft",
+            "total_cents": 154500
+          }
+        }
+      ]
+    }
+  ],
+  "decision": {
+    "status": 200,
+    "ok": true,
+    "data": {
+      "customer_id": "cus_7a5cf9830b03be84",
+      "invoices": 1,
+      "total_cents": 154500
+    }
+  },
+  "effects": [],
+  "started_at": "2026-12-16T10:02:32Z",
+  "duration_ms": 0
+}

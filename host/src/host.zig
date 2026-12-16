@@ -9,7 +9,10 @@
 //! in-memory store and fails on a leak, checking argument ownership across the ABI.
 //! `invoicing replay <record.json>...` re-runs recorded calls (`GET
 //! /_agent/trace/{id}/replay`) through the current Roc code and reports any decision
-//! that changed.
+//! that changed. `invoicing approvals [list [--all] | approve ID [REASON] | reject ID
+//! [REASON]]` is how a human decides on calls waiting for approval, and `invoicing jobs
+//! [list [--all] | cancel ID]` shows and cancels background jobs; both work on GALDR_DB
+//! while the server runs.
 const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("roc_platform_abi.zig");
@@ -51,8 +54,14 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         for (files, 2..) |*f, i| f.* = std.mem.span(argv[i]);
         return replayFiles(files);
     }
+    if (std.mem.eql(u8, arg, "approvals") or std.mem.eql(u8, arg, "jobs")) {
+        const args = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 1)) catch return 1;
+        defer std.heap.smp_allocator.free(args);
+        for (args, 1..) |*a, i| a.* = std.mem.span(argv[i]);
+        return admin(args);
+    }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>...]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -86,6 +95,108 @@ fn getenv(name: [*:0]const u8) ?[]const u8 {
     return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
 }
 
+/// The app's descriptors, refusing an app with contract problems.
+fn describedApp(arena: std.mem.Allocator, roc_host: *abi.RocHost) ?galdr.App {
+    const json = describe(arena, roc_host) catch return null;
+    const described = galdr.parseDescribe(arena, json) catch |err| {
+        std.log.err("galdr: roc_describe returned unusable JSON ({s})", .{@errorName(err)});
+        return null;
+    };
+    if (discovery.toolNameClash(arena, described.ops) catch null) |clash| {
+        std.log.err("galdr: contract problem: {s}", .{clash});
+        return null;
+    }
+    if (described.problems.len > 0) {
+        for (described.problems) |p| std.log.err("galdr: contract problem: {s}", .{p});
+        return null;
+    }
+    return described;
+}
+
+fn openStore(arena: std.mem.Allocator) ?bifrost_host.Store {
+    const db_path = arena.dupeSentinel(u8, getenv("GALDR_DB") orelse "app.sqlite", 0) catch return null;
+    return bifrost_host.Store.open(db_path) catch {
+        std.log.err("galdr: cannot open the database at {s}", .{db_path});
+        return null;
+    };
+}
+
+/// `approvals ...` and `jobs ...`: the human side of the approval gate, and job admin.
+fn admin(args: []const []const u8) c_int {
+    const gpa = std.heap.smp_allocator;
+    var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
+    var roc_host: abi.RocHost = undefined;
+    useRocEnv(&env, &roc_host);
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const described = describedApp(arena, &roc_host) orelse return 1;
+    var store = openStore(arena) orelse return 1;
+    defer store.close();
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store };
+    const out = std.Io.File.stdout();
+    const usage =
+        \\usage: approvals [list [--all] | approve ID [REASON] | reject ID [REASON]]
+        \\       jobs [list [--all] | cancel ID]
+    ;
+
+    const what = args[0];
+    const verb: []const u8 = if (args.len > 1) args[1] else "list";
+    const lines: []const []const u8 = blk: {
+        if (std.mem.eql(u8, verb, "list")) {
+            const all = args.len > 2 and std.mem.eql(u8, args[2], "--all");
+            if (args.len > 3 or (args.len == 3 and !all)) break :blk null;
+            break :blk if (std.mem.eql(u8, what, "approvals"))
+                app.approvals(arena, !all) catch |e| return adminFailed("listing approvals", e)
+            else
+                app.jobs(arena, !all) catch |e| return adminFailed("listing jobs", e);
+        }
+        if (args.len < 3) break :blk null;
+        const id = args[2];
+        if (std.mem.eql(u8, what, "approvals") and (std.mem.eql(u8, verb, "approve") or std.mem.eql(u8, verb, "reject"))) {
+            if (args.len > 4) break :blk null;
+            const reason: ?[]const u8 = if (args.len == 4) args[3] else null;
+            const doc = app.decide(arena, id, std.mem.eql(u8, verb, "approve"), reason) catch |e| return switch (e) {
+                error.ApprovalNotFound => notice("no approval {s}", id),
+                error.ApprovalNotPending => notice("approval {s} is not pending", id),
+                else => adminFailed("deciding", e),
+            };
+            break :blk arena.dupe([]const u8, &.{doc}) catch return 1;
+        }
+        if (std.mem.eql(u8, what, "jobs") and std.mem.eql(u8, verb, "cancel") and args.len == 3) {
+            const doc = app.cancelJob(arena, id) catch |e| return switch (e) {
+                error.JobNotFound => notice("no job {s}", id),
+                error.JobNotQueued => notice("job {s} is no longer queued", id),
+                else => adminFailed("cancelling", e),
+            };
+            break :blk arena.dupe([]const u8, &.{doc}) catch return 1;
+        }
+        break :blk null;
+    } orelse {
+        std.log.err("{s}", .{usage});
+        return 2;
+    };
+    for (lines) |l| {
+        out.writeStreamingAll(io, l) catch return 1;
+        out.writeStreamingAll(io, "\n") catch return 1;
+    }
+    return 0;
+}
+
+fn notice(comptime fmt: []const u8, id: []const u8) c_int {
+    std.log.err(fmt, .{id});
+    return 1;
+}
+
+fn adminFailed(what: []const u8, e: anyerror) c_int {
+    std.log.err("galdr: {s} failed: {s}", .{ what, @errorName(e) });
+    return 1;
+}
+
 fn serve() c_int {
     const gpa = std.heap.smp_allocator;
     var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
@@ -100,19 +211,7 @@ fn serve() c_int {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const json = describe(arena, &roc_host) catch return 1;
-    const described = galdr.parseDescribe(arena, json) catch |err| {
-        std.log.err("galdr: roc_describe returned unusable JSON ({s})", .{@errorName(err)});
-        return 1;
-    };
-    if (discovery.toolNameClash(arena, described.ops) catch null) |clash| {
-        std.log.err("galdr: contract problem: {s}", .{clash});
-        return 1;
-    }
-    if (described.problems.len > 0) {
-        for (described.problems) |p| std.log.err("galdr: contract problem: {s}", .{p});
-        return 1;
-    }
+    const described = describedApp(arena, &roc_host) orelse return 1;
 
     const port_text = getenv("PORT") orelse "8080";
     const port = std.fmt.parseInt(u16, port_text, 10) catch {
@@ -132,10 +231,12 @@ fn serve() c_int {
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
         .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0" },
     };
+    if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
     const app: bifrost_host.App = .{
         .io = io,
-        .routes = galdr.install(described, roc_runtime, .{ .auto_approve = options.auto_approve }),
+        .routes = galdr.install(described, roc_runtime),
         .store = &store,
+        .auto_approve = options.auto_approve,
         .docs = discovery.build(arena, described, options.info) catch {
             std.log.err("galdr: out of memory building the discovery documents", .{});
             return 1;
@@ -150,8 +251,8 @@ fn serve() c_int {
 
 /// `replay <file>...`: each file is a replay record. Prints `same <file>` or
 /// `diverged <file>` with both decisions; exits 1 when any diverged or failed. Runs on a
-/// simulated `Io`, with AGENT_CONTRACT_AUTO_APPROVE as when serving (a record made under
-/// it needs it to replay the same way).
+/// simulated `Io`. Replay re-runs the decision itself, so the approval gate does not
+/// apply: a gated call replays the same whether or not it was auto-approved.
 fn replayFiles(files: []const []const u8) c_int {
     const gpa = std.heap.smp_allocator;
     var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
@@ -169,7 +270,6 @@ fn replayFiles(files: []const []const u8) c_int {
     }
     const json = describe(arena, &roc_host) catch return 1;
     const described = galdr.parseDescribe(arena, json) catch return 1;
-    const options: galdr.Options = .{ .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null };
 
     var failed = false;
     for (files) |path| {
@@ -179,10 +279,10 @@ fn replayFiles(files: []const []const u8) c_int {
             continue;
         };
         var sim: bifrost_host.Sim = .init(0);
-        const r = galdr.replay(sim.io(), described, roc_runtime, options, arena, record) catch |e| {
+        const r = galdr.replay(sim.io(), described, roc_runtime, arena, record) catch |e| {
             const why = switch (e) {
                 error.BadTrace => "not a replay record; fetch it from GET /_agent/trace/{id}/replay",
-                error.NotReplayable => "this call did not run its handler (a commit, an idempotent replay or a refusal)",
+                error.NotReplayable => "this call did not run its handler (a commit, an idempotent replay, a refusal or a job start; replay the job's own trace)",
                 error.UnknownOp => "the app no longer has this operation",
                 else => @errorName(e),
             };
@@ -231,7 +331,7 @@ fn checkHost() c_int {
         const described = galdr.parseDescribe(arena, json) catch break :run 1;
         var store = bifrost_host.Store.open(":memory:") catch break :run 1;
         defer store.close();
-        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime, .{ .auto_approve = true }), .store = &store };
+        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true };
         var failed = false;
         for (described.ops) |op| {
             // Long enough that Roc heap-allocates the strings (small ones are inline).

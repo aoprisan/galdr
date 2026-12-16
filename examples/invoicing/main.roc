@@ -105,6 +105,21 @@ ops = [
 			next: [],
 		},
 	),
+	Op.job(
+		Op.define(
+			{
+				name: "invoice.totals",
+				doc: "Count a customer's invoices and sum their totals. Runs as a job: a live call answers 202 `job_started` with a job URL to poll.",
+				effects: [Read],
+				idempotency: None,
+				checks: |_input| [],
+				load: |input| [Query.by_id("customer", input.customer_id), Query.find("invoices", "invoice", "customer_id", input.customer_id)],
+				decide: invoice_totals,
+				errors: [CustomerNotFound],
+				next: [{ error: CustomerNotFound, op: "customer.search", why: "find the id by name or VAT code" }],
+			},
+		),
+	),
 	Op.define(
 		{
 			name: "invoice.issue",
@@ -154,6 +169,18 @@ search_customers = |input, loaded| {
 	page = Page.of(matches, |c| c.customer_id, input.?cursor, input.?limit ?? 20)
 	items = page.rows.map(|c| { customer_id: c.customer_id, name: { untrusted: c.name }, currency: c.currency })
 	Ok({ output: { items, next_cursor: page.next_cursor }, effects: [] })
+}
+
+# invoice.totals
+
+TotalsIn : { customer_id : Str }
+TotalsLoaded : { customer : Try(Customer, [NotFound]), invoices : List(Invoice) }
+
+invoice_totals : TotalsIn, TotalsLoaded -> Decision({ customer_id : Str, invoices : U64, total_cents : U64 }, [CustomerNotFound])
+invoice_totals = |input, loaded| {
+	_customer = loaded.customer.map_err(|_| CustomerNotFound)?
+	total_cents = loaded.invoices.fold(0, |sum, invoice| sum + invoice.total_cents)
+	Ok({ output: { customer_id: input.customer_id, invoices: loaded.invoices.len(), total_cents }, effects: [] })
 }
 
 # invoice.create
@@ -304,4 +331,15 @@ expect {
 	issued = Str.replace_each(draft, "\"draft\"", "\"issued\"")
 	loaded = "{\"invoice\":{\"Ok\":${issued}},\"idempotency_key\":\"k\",\"now\":\"t\"}"
 	Str.starts_with(Op.decide(op_named("invoice.issue"), "{\"invoice_id\":\"inv_1\"}", loaded), "{\"ok\":false,\"error\":{\"code\":\"already_issued\"")
+}
+
+expect Str.contains(Op.descriptor(op_named("invoice.totals")), "\"job\":true")
+expect !Str.contains(Op.descriptor(op_named("invoice.create")), "\"job\"")
+expect {
+	loaded = "{\"customer\":{\"Ok\":{\"customer_id\":\"cus_1\",\"name\":\"A\",\"currency\":\"EUR\",\"vat_code\":\"\"}},\"invoices\":[{\"invoice_id\":\"inv_1\",\"customer_id\":\"cus_1\",\"currency\":\"EUR\",\"total_cents\":5000,\"status\":\"draft\",\"lines\":[]},{\"invoice_id\":\"inv_2\",\"customer_id\":\"cus_1\",\"currency\":\"EUR\",\"total_cents\":7500,\"status\":\"issued\",\"lines\":[]}],\"idempotency_key\":\"\",\"now\":\"2026-12-16T00:00:00Z\"}"
+	Op.decide(op_named("invoice.totals"), "{\"customer_id\":\"cus_1\"}", loaded) == "{\"ok\":true,\"output\":{\"customer_id\":\"cus_1\",\"invoices\":2,\"total_cents\":12500},\"effects\":[]}"
+}
+expect {
+	loaded = "{\"customer\":{\"Err\":\"NotFound\"},\"invoices\":[],\"idempotency_key\":\"\",\"now\":\"2026-12-16T00:00:00Z\"}"
+	Op.decide(op_named("invoice.totals"), "{\"customer_id\":\"cus_x\"}", loaded) == "{\"ok\":false,\"error\":{\"code\":\"customer_not_found\",\"detail\":null}}"
 }
