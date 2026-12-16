@@ -2,6 +2,7 @@ vendor/
 .contract/
 .example.pid
 /invoicing
+/refunds
 host/.zig-cache/
 host/zig-out/
 *.sqlite
