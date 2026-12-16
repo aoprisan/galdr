@@ -8,6 +8,10 @@
 //! anywhere rolls back every write.
 const std = @import("std");
 const host = @import("bifrost_host");
+const outside = @import("outside.zig");
+
+/// The outside services ops reach through `Effect.external` (`outside.zig`).
+pub const externals = outside.externals;
 
 /// The app's pure entrypoints. Each returns JSON allocated from `arena`.
 pub const Runtime = struct {
@@ -282,33 +286,71 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
     writeJsonStr(w, try nowRfc3339(arena, c.now_ns)) catch return error.OutOfMemory;
-    w.writeByte('}') catch return error.OutOfMemory;
+    const base = aw.written();
 
     // 3. decide.
-    const decide_json = try g_runtime.decide(g_runtime.ctx, arena, op.name, c.body, aw.written());
-    const decision = parseReply(arena, decide_json) orelse return .{ .err = internal("roc_decide returned invalid JSON", false) };
-    if (!decision.ok) return .{ .err = try problemFrom(arena, op, decision.value) };
-    const output = field(decision.value, "output") orelse return .{ .err = internal("decision without output", false) };
-    const effects = field(decision.value, "effects") orelse return .{ .err = internal("decision without effects", false) };
-    if (effects != .array) return .{ .err = internal("decision effects is not a list", false) };
+    var decided = switch (try decideOnce(op, c, try std.fmt.allocPrint(arena, "{s}}}", .{base}))) {
+        .decision => |d| d,
+        .outcome => |o| return o,
+    };
 
-    // 4. effects: check every class first, then apply through the Tx (recorded only in plan mode).
-    for (effects.array.items) |e| {
-        const kind = strField(e, "kind") orelse return .{ .err = internal("effect without kind", false) };
-        const class = classOf(kind) orelse return .{ .err = internal("unknown effect kind", false) };
-        if (!op.classes.contains(class)) {
-            var p = internal("an effect's class is not in the op's declared effects", false);
-            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect but declares effects {f}; add {s} to its effects", .{ op.name, @tagName(class), fmtClasses(op.classes), @tagName(class) });
-            return .{ .err = p };
+    // 4. outside calls: two-phase decide (docs/DECISIONS.md). The first decision names
+    // the calls; the host makes them through the Tx (a plan gets each service's planned
+    // response, a replay the recorded one) and decides again with the responses in
+    // `loaded.external`, keyed by service name with `.` as `_`. The second decision is
+    // the one that counts, and it must name the same calls.
+    const calls = try externalEffects(arena, decided.effects);
+    if (calls.len > 0) {
+        var ew: std.Io.Writer.Allocating = .init(arena);
+        ew.writer.writeAll(",\"external\":{") catch return error.OutOfMemory;
+        for (calls, 0..) |call, i| {
+            for (calls[0..i]) |prev| if (std.mem.eql(u8, prev.service, call.service)) {
+                var p = internal("an op calls each outside service at most once", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned two external effects for {s}; make one call", .{ op.name, call.service });
+                return .{ .err = p };
+            };
+            const service = outside.find(call.service) orelse {
+                var p = internal("unknown outside service", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" called {s}, which the host does not provide", .{ op.name, call.service });
+                return .{ .err = p };
+            };
+            const response = c.tx.external(call.service, call.request, service.planned) catch |err| switch (err) {
+                error.ExternalFailed => {
+                    var p = internal("External call failed", true);
+                    p.detail = try std.fmt.allocPrint(arena, "the call to {s} failed; nothing was applied, retry with the same Idempotency-Key", .{call.service});
+                    return .{ .err = p };
+                },
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.StoreFailed,
+            };
+            if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
+            const key = try arena.dupe(u8, call.service);
+            std.mem.replaceScalar(u8, key, '.', '_');
+            writeJsonStr(&ew.writer, key) catch return error.OutOfMemory;
+            ew.writer.print(":{s}", .{response}) catch return error.OutOfMemory;
         }
-        if (class == .external or class == .money) {
-            var p = host.Problem.framework(501, "not_implemented", "External and money effects are not applied yet");
-            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; galdr applies only record writes so far", .{ op.name, kind });
+        ew.writer.writeByte('}') catch return error.OutOfMemory;
+        decided = switch (try decideOnce(op, c, try std.fmt.allocPrint(arena, "{s}{s}}}", .{ base, ew.written() }))) {
+            .decision => |d| d,
+            .outcome => |o| return o,
+        };
+        const again = try externalEffects(arena, decided.effects);
+        const same = again.len == calls.len and for (again, calls) |a, b| {
+            if (!std.mem.eql(u8, a.service, b.service) or !std.mem.eql(u8, a.request, b.request)) break false;
+        } else true;
+        if (!same) {
+            var p = internal("the second decide changed the outside calls", false);
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned different external effects once it had the responses; return the same calls in both phases", .{op.name});
             return .{ .err = p };
         }
     }
+    const output = decided.output;
+    const effects = decided.effects;
+
+    // 5. writes, through the Tx (recorded only in plan mode).
     for (effects.array.items) |e| {
         const kind = strField(e, "kind").?;
+        if (std.mem.eql(u8, kind, "external")) continue;
         const table = strField(e, "table") orelse return .{ .err = internal("write effect without table", false) };
         const id = strField(e, "id") orelse return .{ .err = internal("write effect without id", false) };
         if (std.mem.eql(u8, kind, "delete")) {
@@ -353,6 +395,52 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
         }
     }
     return .{ .ok = .{ .data = try std.json.Stringify.valueAlloc(arena, data, .{}), .next_cursor = next_cursor } };
+}
+
+const Decided = struct { output: std.json.Value, effects: std.json.Value };
+
+/// One `roc_decide` with `loaded`: the decision once its effects' classes are checked,
+/// or the outcome to answer with (a domain error or a broken decision).
+fn decideOnce(op: *const OpInfo, c: *const host.Call, loaded: []const u8) RunError!union(enum) { decision: Decided, outcome: host.Outcome } {
+    const arena = c.arena;
+    const decide_json = try g_runtime.decide(g_runtime.ctx, arena, op.name, c.body, loaded);
+    const decision = parseReply(arena, decide_json) orelse return .{ .outcome = .{ .err = internal("roc_decide returned invalid JSON", false) } };
+    if (!decision.ok) return .{ .outcome = .{ .err = try problemFrom(arena, op, decision.value) } };
+    const output = field(decision.value, "output") orelse return .{ .outcome = .{ .err = internal("decision without output", false) } };
+    const effects = field(decision.value, "effects") orelse return .{ .outcome = .{ .err = internal("decision without effects", false) } };
+    if (effects != .array) return .{ .outcome = .{ .err = internal("decision effects is not a list", false) } };
+    for (effects.array.items) |e| {
+        const kind = strField(e, "kind") orelse return .{ .outcome = .{ .err = internal("effect without kind", false) } };
+        const class = classOf(kind) orelse return .{ .outcome = .{ .err = internal("unknown effect kind", false) } };
+        if (!op.classes.contains(class)) {
+            var p = internal("an effect's class is not in the op's declared effects", false);
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect but declares effects {f}; add {s} to its effects", .{ op.name, @tagName(class), fmtClasses(op.classes), @tagName(class) });
+            return .{ .outcome = .{ .err = p } };
+        }
+        if (class == .money) {
+            var p = host.Problem.framework(501, "not_implemented", "Money effects are not applied yet");
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect; galdr applies record writes and outside calls so far", .{ op.name, kind });
+            return .{ .outcome = .{ .err = p } };
+        }
+        if (class == .external and (strField(e, "service") == null or field(e, "request") == null))
+            return .{ .outcome = .{ .err = internal("external effect without service or request", false) } };
+    }
+    return .{ .decision = .{ .output = output, .effects = effects } };
+}
+
+const ExternalCall = struct { service: []const u8, request: []const u8 };
+
+/// The external effects of a decision, in order, with each request as JSON text.
+fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutOfMemory}![]const ExternalCall {
+    var out: std.ArrayList(ExternalCall) = .empty;
+    for (effects.array.items) |e| {
+        if (!std.mem.eql(u8, strField(e, "kind").?, "external")) continue;
+        try out.append(arena, .{
+            .service = strField(e, "service").?,
+            .request = try std.json.Stringify.valueAlloc(arena, field(e, "request").?, .{}),
+        });
+    }
+    return out.items;
 }
 
 /// Rows a `find` query scans. Bounded so one call cannot read a whole large table.
@@ -492,7 +580,9 @@ const fake_describe =
     \\{"name":"t.sneaky","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[]},
     \\{"name":"t.all","doc":"","input_schema":{},"output_schema":{"type":"object","properties":{"rows":{},"next_cursor":{"type":"string"}},"required":["rows","next_cursor"]},"effects":["read"],"idempotency":"none","errors":[]},
     \\{"name":"t.seal","doc":"","input_schema":{},"output_schema":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]},
-    \\{"name":"t.count","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[],"job":true}
+    \\{"name":"t.count","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[],"job":true},
+    \\{"name":"t.mail","doc":"","input_schema":{},"output_schema":{},"effects":["write","external"],"idempotency":"key_required","errors":[]},
+    \\{"name":"t.fickle","doc":"","input_schema":{},"output_schema":{},"effects":["external"],"idempotency":"key_required","errors":[]}
     \\],"problems":[]}
 ;
 
@@ -536,6 +626,19 @@ const fake = struct {
         if (std.mem.eql(u8, op, "t.count")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"n\":{d}}},\"effects\":[]}}", .{field(l, "rows").?.array.items.len});
         }
+        if (std.mem.eql(u8, op, "t.mail")) {
+            // Phase 1 names the call; phase 2 has the response and records it.
+            const call = "{\"kind\":\"external\",\"service\":\"mail.send\",\"request\":{\"to\":\"a@b.c\"}}";
+            const ext = field(l, "external") orelse
+                return "{\"ok\":true,\"output\":{\"message_id\":\"\"},\"effects\":[" ++ call ++ "]}";
+            const id = strField(field(ext, "mail_send").?, "message_id").?;
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"message_id\":\"{s}\"}},\"effects\":[{s},{{\"kind\":\"insert\",\"table\":\"sent\",\"id\":\"{s}\",\"fields\":{{}}}}]}}", .{ id, call, id });
+        }
+        if (std.mem.eql(u8, op, "t.fickle")) {
+            // Asks for a different call once it has the first response.
+            const to = if (field(l, "external") == null) "a" else "b";
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{}},\"effects\":[{{\"kind\":\"external\",\"service\":\"mail.send\",\"request\":{{\"to\":\"{s}\"}}}}]}}", .{to});
+        }
         if (std.mem.eql(u8, op, "t.find") or std.mem.eql(u8, op, "t.all")) {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"rows\":{s}{s}}},\"effects\":[]}}", .{
                 try std.json.Stringify.valueAlloc(arena, field(l, "rows").?, .{}),
@@ -566,6 +669,7 @@ const Harness = struct {
             .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
             .store = &h.store,
             .auto_approve = auto_approve,
+            .externals = externals,
             .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
         };
     }
@@ -601,11 +705,15 @@ fn errCode(r: Harness.Res) []const u8 {
     return strField(field(r.v, "error").?, "code").?;
 }
 
+test {
+    _ = outside;
+}
+
 test "parseDescribe reads classes, idempotency and errors" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const app = try parseDescribe(arena_state.allocator(), fake_describe);
-    try testing.expectEqual(@as(usize, 6), app.ops.len);
+    try testing.expectEqual(@as(usize, 8), app.ops.len);
     try testing.expect(app.ops[0].key_required and app.ops[0].classes.contains(.write));
     try testing.expectEqualStrings("t.find", app.ops[0].errors[0].next[0].op);
     try testing.expect(!app.ops[1].key_required);
@@ -687,6 +795,40 @@ test "live call writes; find reads them; replay is idempotent" {
     try testing.expectEqual(@as(usize, 1), rows.len);
     try testing.expectEqualStrings("x", strField(rows[0], "id").?);
     try testing.expectEqual(@as(usize, 0), field(field((try h.post("/op/t.find", "", null, "{\"name\":\"b\"}")).v, "data").?, "rows").?.array.items.len);
+}
+
+test "external: two-phase decide; plans call nothing; retries answer the same id" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+
+    const plan = try h.post("/op/t.mail", "mode=plan", "k1", "{}");
+    try testing.expectEqual(@as(u16, 200), plan.status);
+    try testing.expectEqualStrings("msg_planned", strField(field(plan.v, "data").?, "message_id").?);
+    const effects = field(field(plan.v, "plan").?, "effects").?.array.items;
+    try testing.expectEqual(@as(usize, 2), effects.len);
+    try testing.expectEqualStrings("external", strField(effects[1], "kind").?);
+    try testing.expectEqual(@as(i64, 0), try h.store.version("sent", "msg_planned"));
+
+    const live = try h.post("/op/t.mail", "", "k2", "{}");
+    try testing.expectEqual(@as(u16, 200), live.status);
+    const id = strField(field(live.v, "data").?, "message_id").?;
+    try testing.expect(std.mem.startsWith(u8, id, "msg_") and id.len == 20);
+    try testing.expect(try h.store.version("sent", id) > 0);
+    const again = try h.post("/op/t.mail", "", "k2", "{}");
+    try testing.expect(again.replayed);
+    try testing.expectEqualStrings(id, strField(field(again.v, "data").?, "message_id").?);
+
+    // Committing the plan runs the call live.
+    const token = strField(field(plan.v, "plan").?, "commit_token").?;
+    const commit = try h.post("/op/t.mail/commit", "", "k1", try std.fmt.allocPrint(h.arena_state.allocator(), "{{\"commit_token\":\"{s}\"}}", .{token}));
+    try testing.expectEqual(@as(u16, 200), commit.status);
+    const committed = strField(field(commit.v, "data").?, "message_id").?;
+    try testing.expect(std.mem.startsWith(u8, committed, "msg_") and !std.mem.eql(u8, committed, "msg_planned"));
+
+    const fickle = try h.post("/op/t.fickle", "", "k3", "{}");
+    try testing.expectEqual(@as(u16, 500), fickle.status);
+    try testing.expectEqualStrings("the second decide changed the outside calls", strField(field(fickle.v, "error").?, "title").?);
 }
 
 test "plan applies nothing; commit applies it once; stale plans are refused" {

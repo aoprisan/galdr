@@ -138,7 +138,7 @@ fn admin(args: []const []const u8) c_int {
     const described = describedApp(arena, &roc_host) orelse return 1;
     var store = openStore(arena) orelse return 1;
     defer store.close();
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store };
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals };
     const out = std.Io.File.stdout();
     const usage =
         \\usage: approvals [list [--all] | approve ID [REASON] | reject ID [REASON]]
@@ -248,6 +248,7 @@ fn serve() c_int {
         .auto_approve = options.auto_approve,
         .auto_approve_except = described.no_auto_approve,
         .cost_budget = budget,
+        .externals = galdr.externals,
         .docs = discovery.build(arena, described, options.info) catch {
             std.log.err("galdr: out of memory building the discovery documents", .{});
             return 1;
@@ -342,7 +343,7 @@ fn checkHost() c_int {
         const described = galdr.parseDescribe(arena, json) catch break :run 1;
         var store = bifrost_host.Store.open(":memory:") catch break :run 1;
         defer store.close();
-        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true };
+        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true, .externals = galdr.externals };
         var failed = false;
         for (described.ops) |op| {
             // Long enough that Roc heap-allocates the strings (small ones are inline).
