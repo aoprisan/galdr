@@ -5,10 +5,10 @@
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         // 0.7.0 (REST routes, app backends; docs/bifrost-coordination.md).
-        // Pinned by commit; see docs/DECISIONS.md (M3).
+        // Pinned by tag (and hash); see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#94c30334ad61d85cc155f372e223632dc9965e56",
-            .hash = "bifrost-0.7.0-IQych2U5CQCCwj9C3z-F5Gsbckih5T7UhHZNockNUdRG",
+            .url = "git+https://github.com/aoprisan/bifrost#v0.7.0",
+            .hash = "bifrost-0.7.0-IQych6E7CQA8OyCEo1D1RJBWX3ahL8TOub9RF8fFFreB",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,

@@ -115,8 +115,9 @@ bifrost 0.7.0 adds what an ordinary app backend needs: host-issued bearer creden
 (`Tx.issueCredential`, `revokeCredentials`, `Route.auth`), the request context
 (`Route.context`, injected as the input members `_caller` and `_request`), CORS, the
 live channel (`ServeOptions.live`, `Tx.notify`, a WebSocket hub), REST body modes and
-per-route limits, and a `"error"` member on REST problems. galdr pins commit `94c3033`
-on the same branch (package `bifrost-0.7.0-IQych2U5…`). The hash was computed from
-GitHub's tarball of that commit, which gives the same hash as the git fetch (checked
-against the 0.6.0 pin). galdr moves `_caller` and `_request` out of the input and into
-`loaded` (`caller`, `request`), since Roc ops parse their input strictly.
+per-route limits, and a `"error"` member on REST problems. galdr pins the tag `v0.7.0`
+(commit `c7d028e`, bifrost's main after its CI fix aoprisan/bifrost#21; package
+`bifrost-0.7.0-IQych6E7…`). The hash was computed from GitHub's tarball of the tag,
+which gives the same hash as the git fetch (checked against the 0.6.0 pin). galdr
+moves `_caller` and `_request` out of the input and into `loaded` (`caller`,
+`request`), since Roc ops parse their input strictly.
