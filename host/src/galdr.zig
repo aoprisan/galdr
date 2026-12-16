@@ -185,6 +185,15 @@ const trampolines = blk: {
     break :blk t;
 };
 
+/// Replay one recorded call (the JSON of `GET /_agent/trace/{id}/replay`): a fresh
+/// in-memory store holds exactly what the call read, the op runs again through
+/// `runtime` with the recorded input, idempotency key and clock, and the decision is
+/// compared with the recorded one. Run it on a deterministic `io` (`host.Sim`) so plan
+/// tokens and expiry are reproducible; they are not part of the decision anyway.
+pub fn replay(io: std.Io, app: App, runtime: Runtime, options: Options, arena: std.mem.Allocator, record_json: []const u8) !host.Replayed {
+    return host.replay(io, install(app, runtime, options), arena, record_json);
+}
+
 /// One call: never fails; every failure is a Problem.
 fn callOp(op: *const OpInfo, c: *const host.Call) host.Outcome {
     return runOp(op, c) catch |err| switch (err) {
@@ -254,7 +263,7 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     w.writeAll("\"idempotency_key\":") catch return error.OutOfMemory;
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
-    writeJsonStr(w, try nowRfc3339(arena)) catch return error.OutOfMemory;
+    writeJsonStr(w, try nowRfc3339(arena, c.now_ns)) catch return error.OutOfMemory;
     w.writeByte('}') catch return error.OutOfMemory;
 
     // 3. decide.
@@ -433,19 +442,14 @@ fn titleOf(arena: std.mem.Allocator, code: []const u8) ![]const u8 {
     return out;
 }
 
-var g_io: ?std.Io = null;
-
-/// The clock `now` comes from. Set by the host before serving; tests set a fixed one.
-pub fn setIo(io: std.Io) void {
-    g_io = io;
-}
-
+/// Tests pin `now` with this.
 var g_fixed_now: ?[]const u8 = null;
 
-fn nowRfc3339(arena: std.mem.Allocator) ![]const u8 {
+/// `now` for `loaded`: the call's clock reading from bifrost_host (`Call.now_ns`), which
+/// a trace records and replay hands back, so `decide` sees the same time on replay.
+fn nowRfc3339(arena: std.mem.Allocator, now_ns: i64) ![]const u8 {
     if (g_fixed_now) |t| return t;
-    const io = g_io orelse return "1970-01-01T00:00:00Z";
-    return rfc3339(arena, std.Io.Clock.real.now(io).nanoseconds);
+    return rfc3339(arena, now_ns);
 }
 
 fn rfc3339(arena: std.mem.Allocator, ns: i96) ![]const u8 {
@@ -551,6 +555,12 @@ const Harness = struct {
         const a = h.arena_state.allocator();
         const res = h.app.handle(a, .{ .method = .POST, .path = path, .query = query, .body = body, .idempotency_key = key });
         return .{ .status = res.status, .v = try std.json.parseFromSliceLeaky(std.json.Value, a, res.body, .{}), .replayed = res.replayed };
+    }
+
+    fn getRaw(h: *Harness, path: []const u8) ![]const u8 {
+        const res = h.app.handle(h.arena_state.allocator(), .{ .method = .GET, .path = path });
+        if (res.status != 200) return error.NotFound;
+        return res.body;
     }
 
     fn get(h: *Harness, path: []const u8) !Res {
@@ -698,6 +708,36 @@ test "all queries; updates merge fields; irreversible ops need approval" {
     const refused = try strict.post("/op/t.seal", "", "k1", "{\"id\":\"x\"}");
     try testing.expectEqual(@as(u16, 501), refused.status);
     try testing.expectEqualStrings("not_implemented", errCode(refused));
+}
+
+test "replay: a recorded call decides the same; a changed decide diverges" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    const a = h.arena_state.allocator();
+    const put = try h.post("/op/t.put", "", "k1", "{\"id\":\"x\",\"name\":\"a\"}");
+    const dup = try h.post("/op/t.put", "", "k2", "{\"id\":\"x\",\"name\":\"b\"}");
+    const found = try h.post("/op/t.find", "", null, "{\"name\":\"a\"}");
+    const app = try parseDescribe(a, fake_describe);
+    var sim: host.Sim = .init(0);
+
+    for ([_]Harness.Res{ put, dup, found }) |r| {
+        const rec = try h.getRaw(try std.fmt.allocPrint(a, "/_agent/trace/{s}/replay", .{strField(r.v, "trace").?}));
+        const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = fake.decide }, .{}, a, rec);
+        try testing.expect(got.same);
+    }
+
+    // A decide that finds no rows decides differently from the same reads.
+    const changed = struct {
+        fn decide(_: ?*anyopaque, _: std.mem.Allocator, _: []const u8, _: []const u8, _: []const u8) error{OutOfMemory}![]const u8 {
+            return "{\"ok\":true,\"output\":{\"rows\":[]},\"effects\":[]}";
+        }
+    };
+    const rec = try h.getRaw(try std.fmt.allocPrint(a, "/_agent/trace/{s}/replay", .{strField(found.v, "trace").?}));
+    const got = try replay(sim.io(), app, .{ .load = fake.load, .decide = changed.decide }, .{}, a, rec);
+    try testing.expect(!got.same);
+    try testing.expect(std.mem.indexOf(u8, got.recorded, "\"name\":\"a\"") != null);
+    try testing.expectEqualStrings("{\"status\":200,\"ok\":true,\"data\":{\"rows\":[]}}", got.replayed);
 }
 
 test "rfc3339" {
