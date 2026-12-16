@@ -15,7 +15,8 @@ Op := {
 	gated : Bool,
 	problems : List(Str),
 	next_ops : List(Str),
-	http : { method : Str, path : Str, status : U16, location : Str, key_optional : Bool, errors : List({ code : Str, status : U16 }) },
+	http : { method : Str, path : Str, status : U16, location : Str, key_optional : Bool, errors : List({ code : Str, status : U16 }), body : Str, body_field : Str, max_body : U64 },
+	context : { request : Bool, presence : Bool },
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -86,6 +87,7 @@ Op := {
 			problems,
 			next_ops: next.map(|n| n.op),
 			http: no_http,
+			context: { request: Bool.False, presence: Bool.False },
 			load: |input_json|
 				match Codec.parse(input_json) {
 					Ok(input) =>
@@ -133,15 +135,9 @@ Op := {
 	## effect: on any other op it is a contract problem.
 	no_auto_approve : Op -> Op
 	no_auto_approve = |op| {
-		descriptor: op.descriptor,
+		..op,
 		no_auto_approve: Bool.True,
-		gated: op.gated,
 		problems: if op.gated op.problems else op.problems.append("${op.name}: no_auto_approve needs a Money or Irreversible effect"),
-		name: op.name,
-		next_ops: op.next_ops,
-		http: op.http,
-		load: op.load,
-		decide: op.decide,
 	}
 
 	## Ops that `no_auto_approve` marked (host-only; not part of the descriptor).
@@ -150,17 +146,7 @@ Op := {
 
 	## `op` with `"key": json` appended to its descriptor.
 	with_field : Op, Str, Str -> Op
-	with_field = |op, key, json| {
-		descriptor: "${op.descriptor.drop_suffix("}")},${JsonText.str(key)}:${json}}",
-		no_auto_approve: op.no_auto_approve,
-		gated: op.gated,
-		name: op.name,
-		problems: op.problems,
-		next_ops: op.next_ops,
-		http: op.http,
-		load: op.load,
-		decide: op.decide,
-	}
+	with_field = |op, key, json| { ..op, descriptor: "${op.descriptor.drop_suffix("}")},${JsonText.str(key)}:${json}}" }
 
 	## Also serve the op as a plain HTTP route (`docs/rest-bindings.md`), for clients
 	## that are not agents: `Op.http(op, Get, "/invoices/{invoice_id}")`. Each
@@ -170,29 +156,83 @@ Op := {
 	## `application/problem+json`. The host checks the binding at startup (rules
 	## `http-*`) and refuses to serve a bad one. Not part of the op descriptor.
 	http : Op, [Get, Post, Put, Patch, Delete], Str -> Op
-	http = |op, method, path| with_http(op, |h| { method: method_name(method), path, status: h.status, location: h.location, key_optional: h.key_optional, errors: h.errors })
+	http = |op, method, path| with_http(op, |h| { ..h, method: method_name(method), path })
 
 	## The route's success status: 200 (the default), 201, 202 or 204 (no body).
 	http_status : Op, U16 -> Op
-	http_status = |op, status| with_http(op, |h| { method: h.method, path: h.path, status, location: h.location, key_optional: h.key_optional, errors: h.errors })
+	http_status = |op, status| with_http(op, |h| { ..h, status })
 
 	## A `Location` header on success, filled from output fields:
 	## `"/invoices/{invoice_id}"`.
 	http_location : Op, Str -> Op
-	http_location = |op, location| with_http(op, |h| { method: h.method, path: h.path, status: h.status, location, key_optional: h.key_optional, errors: h.errors })
+	http_location = |op, location| with_http(op, |h| { ..h, location })
 
 	## The route accepts calls without an `Idempotency-Key` (the trace id stands in, so
 	## a retry is not deduplicated). Only for routes whose op is not gated.
 	http_key_optional : Op -> Op
-	http_key_optional = |op| with_http(op, |h| { method: h.method, path: h.path, status: h.status, location: h.location, key_optional: Bool.True, errors: h.errors })
+	http_key_optional = |op| with_http(op, |h| { ..h, key_optional: Bool.True })
 
 	## The status a domain error gets on the route (it is 422 otherwise):
 	## `Op.http_error(op, InvoiceNotFound, 404)`. 400 to 499 except 401, 403, 407, 428
 	## and 429, or 500 to 599.
 	http_error = |op, err, status| {
 		code = JsonText.snake_case(JsonText.tag(Json.to_str(err)).name)
-		with_http(op, |h| { method: h.method, path: h.path, status: h.status, location: h.location, key_optional: h.key_optional, errors: h.errors.append({ code, status }) })
+		with_http(op, |h| { ..h, errors: h.errors.append({ code, status }) })
 	}
+
+	## Where the route's input comes from besides the path and query: `Value("doc")`
+	## makes the whole JSON body (any value) the input field `doc`; `Raw("photo")`
+	## puts the body's bytes, base64, into the `Str` field `photo` (uploads). The
+	## default is the body's members as input fields. POST, PUT and PATCH only.
+	http_body : Op, [Value(Str), Raw(Str)] -> Op
+	http_body = |op, mode|
+		match mode {
+			Value(member) => with_http(op, |h| { ..h, body: "value", body_field: member })
+			Raw(member) => with_http(op, |h| { ..h, body: "raw", body_field: member })
+		}
+
+	## The largest body the route takes, in bytes (413 `payload_too_large` past it);
+	## otherwise `GALDR_MAX_BODY` (1 MiB by default).
+	http_max_body : Op, U64 -> Op
+	http_max_body = |op, bytes| with_http(op, |h| { ..h, max_body: bytes })
+
+	## Who may call the op. `Required`: only callers with a bearer credential
+	## (`Authorization: Bearer <token>`, issued by `Effect.issue_credential`), 401
+	## otherwise; `Optional`: anyone, signed in or not. `decide` reads the subject as
+	## `loaded.caller` ("" for none). Idempotency keys are kept per caller. The
+	## descriptor gets `"auth"`, and OpenAPI the bearer scheme.
+	auth : Op, [Required, Optional] -> Op
+	auth = |op, level|
+		with_field(
+			op,
+			"auth",
+			JsonText.str(
+				match level {
+					Required => "required"
+					Optional => "optional"
+				},
+			),
+		)
+
+	## `decide` gets where the call came from as `loaded.request`:
+	## `{ peer : Str, client_ip : Str, proxied : Bool, headers : List({ name : Str, value : Str }) }`
+	## (`client_ip` from `X-Forwarded-For` behind `GALDR_TRUSTED_PROXIES`; the headers
+	## named in `GALDR_CONTEXT_HEADERS`). Not part of the descriptor.
+	request_context : Op -> Op
+	request_context = |op| { ..op, context: { ..op.context, request: Bool.True } }
+
+	## `decide` gets who is around in `loaded.request`: `online` (live connections,
+	## `GALDR_LIVE_PATH`) and `active_day` (callers seen in the last 24 hours).
+	presence : Op -> Op
+	presence = |op| { ..op, context: { ..op.context, presence: Bool.True } }
+
+	## The op's request context as JSON for the host, or `None` when it wants none.
+	context_json : Op -> Try(Str, [None])
+	context_json = |op|
+		if op.context.request or op.context.presence
+			Ok(JsonText.object([("op", JsonText.str(op.name)), ("request", bool_json(op.context.request)), ("presence", bool_json(op.context.presence))]))
+		else
+			Err(None)
 
 	## The op's route as JSON for the host, or `None` when it has none.
 	http_json : Op -> Try(Str, [None])
@@ -211,23 +251,16 @@ Op := {
 						("location", JsonText.str(h.location)),
 						("key", JsonText.str(if h.key_optional "optional" else "required")),
 						("errors", JsonText.array(h.errors.map(|e| JsonText.object([("code", JsonText.str(e.code)), ("status", e.status.to_str())])))),
+						("body", JsonText.str(if h.body.is_empty() "members" else h.body)),
+						("body_field", JsonText.str(h.body_field)),
+						("max_body", h.max_body.to_str()),
 					],
 				),
 			)
 	}
 
 	## `op` with its route changed by `f`.
-	with_http = |op, f| {
-		descriptor: op.descriptor,
-		no_auto_approve: op.no_auto_approve,
-		gated: op.gated,
-		name: op.name,
-		problems: op.problems,
-		next_ops: op.next_ops,
-		http: f(op.http),
-		load: op.load,
-		decide: op.decide,
-	}
+	with_http = |op, f| { ..op, http: f(op.http) }
 
 	name : Op -> Str
 	name = |op| op.name
@@ -255,12 +288,16 @@ Op := {
 			[],
 			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
 		)
-		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty())).map(|op| "${op.name}: http_status, http_location, http_key_optional and http_error need Op.http first")
+		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty() or !op.http.body.is_empty() or op.http.max_body != 0)).map(|op| "${op.name}: http_status, http_location, http_key_optional, http_error, http_body and http_max_body need Op.http first")
 		List.concat(List.concat(List.concat(own, dupes), unknown), unbound)
 	}
 }
 
-no_http = { method: "", path: "", status: 0, location: "", key_optional: Bool.False, errors: [] }
+no_http = { method: "", path: "", status: 0, location: "", key_optional: Bool.False, errors: [], body: "", body_field: "", max_body: 0 }
+
+bool_json : Bool -> Str
+bool_json = |b| if b "true" else "false"
+
 
 method_name : [Get, Post, Put, Patch, Delete] -> Str
 method_name = |method|
@@ -364,14 +401,22 @@ expect Op.http_json(test_op("thing.get", [Read], None, [])) == Err(None)
 
 expect
 	Op.http_json(Op.http(test_op("thing.get", [Read], None, []), Get, "/things/{id}"))
-	== Ok("{\"op\":\"thing.get\",\"method\":\"GET\",\"path\":\"/things/{id}\",\"status\":0,\"location\":\"\",\"key\":\"required\",\"errors\":[]}")
+	== Ok("{\"op\":\"thing.get\",\"method\":\"GET\",\"path\":\"/things/{id}\",\"status\":0,\"location\":\"\",\"key\":\"required\",\"errors\":[],\"body\":\"members\",\"body_field\":\"\",\"max_body\":0}")
 
 expect {
 	routed = Op.http(test_op("thing.make", [Write], KeyRequired, []), Post, "/things")
 	op = Op.http_error(Op.http_key_optional(Op.http_location(Op.http_status(routed, 201), "/things/{id}")), Gone, 410)
-	Op.http_json(op) == Ok("{\"op\":\"thing.make\",\"method\":\"POST\",\"path\":\"/things\",\"status\":201,\"location\":\"/things/{id}\",\"key\":\"optional\",\"errors\":[{\"code\":\"gone\",\"status\":410}]}")
+	Op.http_json(op) == Ok("{\"op\":\"thing.make\",\"method\":\"POST\",\"path\":\"/things\",\"status\":201,\"location\":\"/things/{id}\",\"key\":\"optional\",\"errors\":[{\"code\":\"gone\",\"status\":410}],\"body\":\"members\",\"body_field\":\"\",\"max_body\":0}")
 }
 
-expect Op.check([Op.http_status(test_op("thing.make", [Write], KeyRequired, []), 201)]) == ["thing.make: http_status, http_location, http_key_optional and http_error need Op.http first"]
+expect Op.check([Op.http_status(test_op("thing.make", [Write], KeyRequired, []), 201)]) == ["thing.make: http_status, http_location, http_key_optional, http_error, http_body and http_max_body need Op.http first"]
 
 expect Op.descriptor(Op.http(test_op("thing.get", [Read], None, []), Get, "/things/{id}")) == Op.descriptor(test_op("thing.get", [Read], None, []))
+
+expect Op.descriptor(Op.auth(test_op("thing.get", [Read], None, []), Required)).ends_with(",\"auth\":\"required\"}")
+expect Op.context_json(test_op("thing.get", [Read], None, [])) == Err(None)
+expect Op.context_json(Op.presence(Op.request_context(test_op("thing.get", [Read], None, [])))) == Ok("{\"op\":\"thing.get\",\"request\":true,\"presence\":true}")
+expect {
+	op = Op.http_max_body(Op.http_body(Op.http(test_op("thing.put", [Write], KeyRequired, []), Put, "/things/{id}/photo"), Raw("photo")), 1000)
+	Op.http_json(op) == Ok("{\"op\":\"thing.put\",\"method\":\"PUT\",\"path\":\"/things/{id}/photo\",\"status\":0,\"location\":\"\",\"key\":\"required\",\"errors\":[],\"body\":\"raw\",\"body_field\":\"photo\",\"max_body\":1000}")
+}
