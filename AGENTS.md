@@ -38,6 +38,8 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just test` | Roc `expect` tests, Zig host tests, and runs the invoicing app. |
 | `just glue` | Regenerates `host/src/roc_platform_abi.zig` after a platform header change (needs `ROC_SRC`). |
 | `just example` | Runs the invoicing app on :8080. |
+| `just dev` | Rebuilds on save and restarts the app on :8080 (`docs/dev-loop.md`). |
+| `just record-fixtures` | Re-records the replay fixtures from a fresh server. |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
 
 ## Milestones
@@ -61,8 +63,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M5: full contract.** Discovery, MCP, idempotency, untrusted text, traces.
       Whole suite passes (`just test` runs all nine files). The host-side fixes are in
       bifrost (aoprisan/bifrost#2, pinned by commit).
-- [ ] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
+- [x] **M6: replay and hot reload.** `galdr replay <trace>` re-runs `decide` on a recorded
       trace; document the dev loop with the new compiler's hot code loading.
+      `invoicing replay <record>...` and `just dev` (watch rebuild + restart: the pinned
+      nightly has no in-process hot loading); see `docs/dev-loop.md`.
 - [ ] **M7: release.** Bundle the platform (`.tar.zst` with the template's release flow),
       publish on GitHub Releases, tag v0.1.0, add to roc-awesome.
 

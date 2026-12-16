@@ -2,6 +2,24 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-16: M6 replay uses bifrost_host's trace replay. It reads the replay record
+  (`GET /_agent/trace/{id}/replay`), seeds an in-memory store with the records the call
+  read, and runs the op again, through `load`, the queries and `decide`, with the
+  recorded input, key, id seed and clock. galdr does not store its own `loaded` JSON:
+  rebuilding it from the recorded reads also checks `load` and the query plumbing, and
+  bifrost already records the reads. `invoicing replay <record>...` is the command (the
+  app binary is the galdr host, so it is not a separate `galdr` executable).
+- 2026-12-16: `now` in `loaded` comes from bifrost's `Call.now_ns` (one clock reading
+  per call, recorded and reused on replay), not from the host's own clock read. Before
+  this, a replay on another day would see a different `now`.
+- 2026-12-16: Replay fixtures in `examples/invoicing/fixtures/traces/` are recorded from
+  a real server (`just record-fixtures`), not written by hand, and `just test` replays
+  them. Their ids derive from fixed idempotency keys, so re-recording gives a reviewable
+  diff.
+- 2026-12-16: Dev loop. Roc `nightly-2026-12-15-ab2d50c` has `roc build --watch` but no
+  in-process hot code loading. `just dev` combines a watch build on the dev backend with
+  a server restart on each new binary. Restarting loses nothing, because all state
+  (records, plans, idempotency, traces) is in SQLite.
 - 2026-12-16: M5 acceptance. `just test` runs the whole pinned suite (02-discovery,
   02-mcp, 03 to 09); `contract_passing` is gone.
 - 2026-12-16: The contract gaps M5 found in `bifrost_host` were fixed there, not worked

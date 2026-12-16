@@ -1,7 +1,7 @@
 # Coordination with bifrost
 
 galdr's host depends on `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost),
-pinned in `host/build.zig.zon` to commit `93a623d` on branch `claude/galdr-aarch64-zig0170`.
+pinned in `host/build.zig.zon` to commit `65a774b` on branch `claude/galdr-aarch64-zig0170`.
 That branch is bifrost v0.1.0 (`34ce12a` on `claude/sharp-bell-1wjfen`) plus the fixes
 below, proposed in aoprisan/bifrost#2 (base `claude/sharp-bell-1wjfen`). `main` is still
 the initial commit. Status as of 2026-12-16:
@@ -40,6 +40,8 @@ Galdr passes the pinned agent-contract suite only with these host changes:
 - applied effects only in traces;
 - `next_cursor`, `?fields` and `X-Agent-Budget`;
 - MCP session ids, `_` tool names and the `_meta` idempotency key.
+
+M6 added `Call.now_ns`, the call's clock reading. It is recorded in the replay record and handed back on replay, so galdr's `now` replays exactly (`65a774b`, same PR).
 
 ## 6. Merge or tag the work branch (open)
 

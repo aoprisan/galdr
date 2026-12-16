@@ -10,8 +10,9 @@ one transaction and serves the agent contract. So:
 - **Agent-written code cannot do undeclared I/O.** There is nothing to call; the compiler
   rejects `!` functions in pure code.
 - **Dry runs are free.** Plan mode is the same call with the apply step skipped.
-- **Replay is exact.** A trace stores the input and the loaded data; `decide` is a pure
-  function, so re-running it gives the same decision.
+- **Replay is exact.** A trace stores the input, what the call read and the time it
+  saw; `decide` is a pure function, so `invoicing replay <record>` re-runs it and gets
+  the same decision, or shows how a code change altered it.
 
 ```roc
 create_invoice : CreateIn, Loaded -> Try(Decision(CreateOut), [CustomerNotFound, CurrencyMismatch])
@@ -33,6 +34,8 @@ reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).
 
 ## Status
 
-Pre-alpha. `just example` serves the reference invoicing app on :8080; it passes the
-contract's envelope, error and plan/commit tests. Start with `AGENTS.md`; the target API is in `docs/target-api.md`;
-toolchain setup is in `docs/toolchain.md`.
+Pre-alpha. `just example` serves the reference invoicing app on :8080, and it passes the
+whole agent-contract suite. `just dev` is the edit-rebuild-restart loop, and
+`invoicing replay` checks a change against recorded calls (`docs/dev-loop.md`).
+Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
+`docs/toolchain.md`.
