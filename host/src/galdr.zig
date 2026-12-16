@@ -19,7 +19,7 @@ pub const Runtime = struct {
 /// Effect classes an op may declare (agent-contract section 1).
 pub const Class = enum { read, write, external, money, irreversible };
 
-pub const ErrorInfo = struct { code: []const u8, next: []const host.Next };
+pub const ErrorInfo = struct { code: []const u8, title: []const u8, next: []const host.Next };
 
 /// What the host needs from one op descriptor.
 pub const OpInfo = struct {
@@ -29,6 +29,11 @@ pub const OpInfo = struct {
     errors: []const ErrorInfo,
     /// The descriptor as served at `/_agent/ops/{name}`.
     json: []const u8,
+    /// The same descriptor, parsed (for the generated discovery documents).
+    value: std.json.Value,
+    /// The output has a top-level `next_cursor` (`Page`): the host moves it to the
+    /// envelope.
+    pages: bool,
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -56,7 +61,7 @@ pub const App = struct {
     /// Contract problems the platform found (`Op.check`); the host refuses to serve
     /// while there are any.
     problems: []const []const u8,
-    /// `{"ops":[descriptor...]}`.
+    /// `[descriptor...]`, served at `/_agent/ops`.
     ops_index: []const u8,
     descriptors: []const host.Descriptor,
 };
@@ -88,8 +93,10 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             const next_v = try arr(ev, "next");
             const next = try gpa.alloc(host.Next, next_v.len);
             for (next_v, next) |nv, *n| n.* = .{ .op = try str(nv, "op"), .why = try str(nv, "why") };
-            e.* = .{ .code = try str(ev, "code"), .next = next };
+            const code = try str(ev, "code");
+            e.* = .{ .code = code, .title = if (strField(ev, "title")) |t| t else try titleOf(gpa, code), .next = next };
         }
+        const pages = try liftCursor(gpa, d);
         const doc_json = std.json.Stringify.valueAlloc(gpa, d, .{}) catch return error.OutOfMemory;
         op.* = .{
             .name = name,
@@ -97,6 +104,8 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             .key_required = std.mem.eql(u8, try str(d, "idempotency"), "key_required"),
             .errors = errs,
             .json = doc_json,
+            .value = d,
+            .pages = pages,
         };
         desc.* = .{ .name = name, .json = doc_json };
     }
@@ -110,13 +119,28 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     }
 
     var aw: std.Io.Writer.Allocating = .init(gpa);
-    aw.writer.writeAll("{\"ops\":[") catch return error.OutOfMemory;
+    aw.writer.writeAll("[") catch return error.OutOfMemory;
     for (ops, 0..) |op, i| {
         if (i > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
     }
-    aw.writer.writeAll("]}") catch return error.OutOfMemory;
+    aw.writer.writeAll("]") catch return error.OutOfMemory;
     return .{ .ops = ops, .problems = problems, .ops_index = aw.written(), .descriptors = descs };
+}
+
+/// When the descriptor's output schema has a top-level `next_cursor` (see platform
+/// `Page`), take it out of the schema: it travels in the envelope, not in `data`.
+fn liftCursor(gpa: std.mem.Allocator, d: std.json.Value) DescribeError!bool {
+    const out = d.object.getPtr("output_schema") orelse return error.InvalidDescribe;
+    if (out.* != .object) return false;
+    const props = out.object.getPtr("properties") orelse return false;
+    if (props.* != .object or !props.object.orderedRemove("next_cursor")) return false;
+    if (out.object.getPtr("required")) |req| if (req.* == .array) {
+        var kept: std.json.Array = .init(gpa);
+        for (req.array.items) |r| if (!(r == .string and std.mem.eql(u8, r.string, "next_cursor"))) try kept.append(r);
+        req.* = .{ .array = kept };
+    };
+    return true;
 }
 
 fn str(v: std.json.Value, key: []const u8) DescribeError![]const u8 {
@@ -294,7 +318,14 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
         }
     }
 
-    return .{ .ok = .{ .data = try std.json.Stringify.valueAlloc(arena, output, .{}) } };
+    var data = output;
+    var next_cursor: ?[]const u8 = null;
+    if (op.pages and data == .object) {
+        if (data.object.fetchOrderedRemove("next_cursor")) |kv| {
+            if (kv.value == .string and kv.value.string.len > 0) next_cursor = kv.value.string;
+        }
+    }
+    return .{ .ok = .{ .data = try std.json.Stringify.valueAlloc(arena, data, .{}), .next_cursor = next_cursor } };
 }
 
 /// Rows a `find` query scans. Bounded so one call cannot read a whole large table.
@@ -381,7 +412,7 @@ fn problemFrom(arena: std.mem.Allocator, op: *const OpInfo, reply: std.json.Valu
         .status = 422,
         .code = info.code,
         .type = try std.fmt.allocPrint(arena, "urn:op:{s}:{s}", .{ op.name, info.code }),
-        .title = try titleOf(arena, info.code),
+        .title = info.title,
         .next = info.next,
     };
     if (field(e, "detail")) |d| switch (d) {
@@ -433,12 +464,12 @@ const testing = std.testing;
 
 const fake_describe =
     \\{"galdr":"0.1.0","ops":[
-    \\{"name":"t.put","doc":"","input":{},"output":{},"effects":["write"],"idempotency":"key_required",
+    \\{"name":"t.put","doc":"","input_schema":{},"output_schema":{},"effects":["write"],"idempotency":"key_required",
     \\ "errors":[{"code":"already_exists","next":[{"op":"t.find","why":"look it up"}]}]},
-    \\{"name":"t.find","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
-    \\{"name":"t.sneaky","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
-    \\{"name":"t.all","doc":"","input":{},"output":{},"effects":["read"],"idempotency":"none","errors":[]},
-    \\{"name":"t.seal","doc":"","input":{},"output":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]}
+    \\{"name":"t.find","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.sneaky","doc":"","input_schema":{},"output_schema":{},"effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.all","doc":"","input_schema":{},"output_schema":{"type":"object","properties":{"rows":{},"next_cursor":{"type":"string"}},"required":["rows","next_cursor"]},"effects":["read"],"idempotency":"none","errors":[]},
+    \\{"name":"t.seal","doc":"","input_schema":{},"output_schema":{},"effects":["write","irreversible"],"idempotency":"key_required","errors":[]}
     \\],"problems":[]}
 ;
 
@@ -476,8 +507,9 @@ const fake = struct {
             return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{}},\"effects\":[{{\"kind\":\"update\",\"table\":\"t\",\"id\":\"{s}\",\"fields\":{{\"sealed\":true}}}}]}}", .{strField(v, "id").?});
         }
         if (std.mem.eql(u8, op, "t.find") or std.mem.eql(u8, op, "t.all")) {
-            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"rows\":{s}}},\"effects\":[]}}", .{
+            return std.fmt.allocPrint(arena, "{{\"ok\":true,\"output\":{{\"rows\":{s}{s}}},\"effects\":[]}}", .{
                 try std.json.Stringify.valueAlloc(arena, field(l, "rows").?, .{}),
+                if (std.mem.eql(u8, op, "t.all")) ",\"next_cursor\":\"y\"" else "",
             });
         }
         return "{\"ok\":true,\"output\":{},\"effects\":[{\"kind\":\"insert\",\"table\":\"t\",\"id\":\"z\",\"fields\":{}}]}";
@@ -520,6 +552,12 @@ const Harness = struct {
         const res = h.app.handle(a, .{ .method = .POST, .path = path, .query = query, .body = body, .idempotency_key = key });
         return .{ .status = res.status, .v = try std.json.parseFromSliceLeaky(std.json.Value, a, res.body, .{}), .replayed = res.replayed };
     }
+
+    fn get(h: *Harness, path: []const u8) !Res {
+        const a = h.arena_state.allocator();
+        const res = h.app.handle(a, .{ .method = .GET, .path = path });
+        return .{ .status = res.status, .v = try std.json.parseFromSliceLeaky(std.json.Value, a, res.body, .{}), .replayed = res.replayed };
+    }
 };
 
 fn errCode(r: Harness.Res) []const u8 {
@@ -534,7 +572,9 @@ test "parseDescribe reads classes, idempotency and errors" {
     try testing.expect(app.ops[0].key_required and app.ops[0].classes.contains(.write));
     try testing.expectEqualStrings("t.find", app.ops[0].errors[0].next[0].op);
     try testing.expect(!app.ops[1].key_required);
-    try testing.expect(std.mem.startsWith(u8, app.ops_index, "{\"ops\":[{\"name\":\"t.put\""));
+    try testing.expect(std.mem.startsWith(u8, app.ops_index, "[{\"name\":\"t.put\""));
+    try testing.expectEqualStrings("Already exists", app.ops[0].errors[0].title);
+    try testing.expect(app.ops[3].pages and !app.ops[0].pages);
     try testing.expectError(error.InvalidDescribe, parseDescribe(arena_state.allocator(), "{\"ops\":[{}]}"));
 }
 
@@ -640,6 +680,12 @@ test "all queries; updates merge fields; irreversible ops need approval" {
     try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.put", "", "k2", "{\"id\":\"y\",\"name\":\"b\"}")).status);
     const all = try h.post("/op/t.all", "", null, "{}");
     try testing.expectEqual(@as(usize, 2), field(field(all.v, "data").?, "rows").?.array.items.len);
+    // A paged op's next_cursor moves from data to the envelope, and out of its schema.
+    try testing.expectEqualStrings("y", strField(all.v, "next_cursor").?);
+    try testing.expect(field(field(all.v, "data").?, "next_cursor") == null);
+    const desc = (try h.get("/_agent/ops/t.all")).v;
+    try testing.expect(field(field(field(desc, "output_schema").?, "properties").?, "next_cursor") == null);
+    try testing.expectEqual(@as(usize, 1), field(field(desc, "output_schema").?, "required").?.array.items.len);
 
     try testing.expectEqual(@as(u16, 200), (try h.post("/op/t.seal", "", "k3", "{\"id\":\"x\"}")).status);
     const rows = field(field((try h.post("/op/t.find", "", null, "{\"name\":\"a\"}")).v, "data").?, "rows").?.array.items;

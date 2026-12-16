@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const abi = @import("roc_platform_abi.zig");
 const bifrost_host = @import("bifrost_host");
 const galdr = @import("galdr.zig");
+const discovery = @import("discovery.zig");
 
 pub const std_options: std.Options = .{
     .allow_stack_tracing = false,
@@ -96,6 +97,10 @@ fn serve() c_int {
         std.log.err("galdr: roc_describe returned unusable JSON ({s})", .{@errorName(err)});
         return 1;
     };
+    if (discovery.toolNameClash(arena, described.ops) catch null) |clash| {
+        std.log.err("galdr: contract problem: {s}", .{clash});
+        return 1;
+    }
     if (described.problems.len > 0) {
         for (described.problems) |p| std.log.err("galdr: contract problem: {s}", .{p});
         return 1;
@@ -117,13 +122,16 @@ fn serve() c_int {
         .port = port,
         .db_path = db_path,
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
-        .info = .{ .name = "galdr app", .version = "0.1.0" },
+        .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0" },
     };
     const app: bifrost_host.App = .{
         .io = io,
         .routes = galdr.install(described, roc_runtime, .{ .auto_approve = options.auto_approve }),
         .store = &store,
-        .docs = .{ .info = options.info, .ops_index = described.ops_index, .descriptors = described.descriptors },
+        .docs = discovery.build(arena, described, options.info) catch {
+            std.log.err("galdr: out of memory building the discovery documents", .{});
+            return 1;
+        },
     };
     bifrost_host.Transport.serve(io, gpa, &app, options) catch |err| {
         std.log.err("galdr: server stopped: {s}", .{@errorName(err)});
@@ -226,4 +234,5 @@ test "RocStr round-trips host bytes through the Roc allocator" {
 
 test {
     _ = galdr;
+    _ = discovery;
 }
