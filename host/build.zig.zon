@@ -4,12 +4,11 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
-        // 0.8.1 (app tasks and feeds, memory records, live topics, quiet reads, shutdown;
-        // live-channel commands kept out of unknown_op suggestions).
+        // 0.9.0 adds optional public sites to the shared host.
         // Pinned by tag (and hash); see docs/DECISIONS.md (M3).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#v0.8.1",
-            .hash = "bifrost-0.8.1-IQychwtlCgAoWLzSSEIDMefzrfWAM4tpySjquLgWlH7p",
+            .url = "git+https://github.com/aoprisan/bifrost#v0.9.0",
+            .hash = "bifrost-0.9.0-IQych1B-CgDeH0pZ9t6NfD0RUGjgfhkxDFiJoBHq7WnQ",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,

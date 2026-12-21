@@ -55,7 +55,7 @@ approvals-check port:
       [ "$(jq -r .error.code <<<"$res")" = approval_required ] || fail "issue was not gated: $res"
       ap[$n]=$(jq -r .approval <<<"$res" | sed 's|.*/||')
     done
-    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" = 2 ] || fail "approvals list"
+    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" -eq 2 ] || fail "approvals list"
     GALDR_DB="$db" ./invoicing approvals approve "${ap[1]}" "totals checked" | jq -e '.status == "approved" and .response.data.status == "issued" and .reason.untrusted == "totals checked"' >/dev/null || fail "approve"
     GALDR_DB="$db" ./invoicing approvals reject "${ap[2]}" | jq -e '.status == "rejected" and (has("response") | not)' >/dev/null || fail "reject"
     ! GALDR_DB="$db" ./invoicing approvals approve "${ap[2]}" 2>/dev/null || fail "a decided approval was decided again"
@@ -63,7 +63,7 @@ approvals-check port:
     [ "$(get "${inv[1]}")" = issued ] && [ "$(get "${inv[2]}")" = draft ] || fail "invoice states after the decisions"
     [ "$(post /op/invoice.issue s1 "{\"invoice_id\":\"${inv[1]}\"}" | jq -r .data.status)" = issued ] || fail "retry after approval"
     [ "$(post /op/invoice.issue s2 "{\"invoice_id\":\"${inv[2]}\"}" | jq -r .error.code)" = approval_required ] || fail "retry after rejection"
-    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" = 0 ] || fail "nothing should be pending"
+    [ "$(GALDR_DB="$db" ./invoicing approvals | wc -l)" -eq 0 ] || fail "nothing should be pending"
     echo "approvals-check: gate, approve, reject and retries ok"
 
 # Money effects end to end (examples/refunds, built as ./refunds): a plan moves nothing
@@ -280,3 +280,17 @@ contract-fetch:
 conformance: contract-fetch
     roc build examples/invoicing/main.roc --output=invoicing
     just serve-and-hurl 8080 .contract/tests/*.hurl
+
+# Build an invoicing executable with the optional Elm frontend from Bifrost.
+ledger-build bifrost="../bifrost":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    web=$(cd "{{bifrost}}/examples/invoicing/web" && pwd)
+    (cd "$web" && elm make Main.elm --optimize --output=app.js)
+    # Roc links platform/targets. Restore the normal host even on a failed link.
+    trap 'blueprint run build-host' EXIT
+    zig build --build-file host/build.zig native -Doptimize=ReleaseSafe -Dledger="$web/site.zig"
+    roc build examples/invoicing/main.roc --output=.zig-cache/ledger
+
+ledger: ledger-build
+    PORT=18128 GALDR_DB=ledger.sqlite ./.zig-cache/ledger

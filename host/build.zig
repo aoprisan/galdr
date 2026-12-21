@@ -78,6 +78,7 @@ const all_targets = [_]RocTarget{
 
 pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
+    const ledger = b.option(std.Build.LazyPath, "ledger", "Elm invoicing site.zig with prebuilt assets");
 
     // The linker-input tool runs on the build host, so `zig build` needs no Python.
     const link_inputs = b.addExecutable(.{
@@ -106,7 +107,7 @@ pub fn build(b: *std.Build) void {
     // Build for each Roc target
     for (all_targets) |roc_target| {
         const target = b.resolveTargetQuery(roc_target.toZigTarget());
-        const host_lib = buildHostLib(b, target, optimize);
+        const host_lib = buildHostLib(b, target, optimize, null);
 
         // Copy to platform/targets/{target}/libhost.a (or host.lib for Windows)
         copy_all.addCopyFileToSource(
@@ -126,7 +127,7 @@ pub fn build(b: *std.Build) void {
         return;
     };
 
-    const native_lib = buildHostLib(b, b.resolveTargetQuery(native_roc_target.toZigTarget()), optimize);
+    const native_lib = buildHostLib(b, b.resolveTargetQuery(native_roc_target.toZigTarget()), optimize, ledger);
     b.installArtifact(native_lib);
 
     const copy_native = b.addUpdateSourceFiles();
@@ -138,7 +139,7 @@ pub fn build(b: *std.Build) void {
     copy_native.step.dependOn(&runtime_stage.step);
 
     if (native_roc_target.baselineMuslTarget()) |baseline_roc_target| {
-        const baseline_lib = buildHostLib(b, b.resolveTargetQuery(baseline_roc_target.toZigTarget()), optimize);
+        const baseline_lib = buildHostLib(b, b.resolveTargetQuery(baseline_roc_target.toZigTarget()), optimize, ledger);
         copy_native.addCopyFileToSource(
             baseline_lib.getEmittedBin(),
             b.pathJoin(&.{ "..", "platform", "targets", baseline_roc_target.targetDir(), baseline_roc_target.libFilename() }),
@@ -158,6 +159,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "bifrost_host", .module = b.dependency("bifrost", .{ .target = native_target, .optimize = optimize }).module("bifrost_host") }},
         }),
     });
+    host_tests.root_module.addOptions("ledger", b.addOptions());
     test_step.dependOn(&b.addRunArtifact(host_tests).step);
 }
 
@@ -197,6 +199,7 @@ fn buildHostLib(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
+    ledger: ?std.Build.LazyPath,
 ) *std.Build.Step.Compile {
     const bifrost_host = b.dependency("bifrost", .{ .target = target, .optimize = optimize }).module("bifrost_host");
     const host_lib = b.addLibrary(.{
@@ -211,6 +214,11 @@ fn buildHostLib(
             .imports = &.{.{ .name = "bifrost_host", .module = bifrost_host }},
         }),
     });
+    if (ledger) |site| {
+        host_lib.root_module.addAnonymousImport("ledger", .{ .root_source_file = site });
+    } else {
+        host_lib.root_module.addOptions("ledger", b.addOptions());
+    }
     // Linux gets compiler-rt from the verified runtime; other targets embed it.
     host_lib.bundle_compiler_rt = target.result.os.tag != .linux;
 

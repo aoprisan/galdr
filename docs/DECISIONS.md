@@ -375,3 +375,11 @@ Newest first: date, decision, why.
   settles. Costs some speed; buys a stable, debuggable interface.
 - 2026-12-15: The platform has no hosted effects. All I/O is described as `Effect`
   data and applied by the host.
+
+## 2026-12-21 — Bifrost v0.9.0 and the optional Ledger example
+
+The host now pins Bifrost v0.9.0 by tag and package hash. The native host
+build accepts `-Dledger=/absolute/path/to/site.zig` for the invoicing
+example. The module supplies public files through `ServeOptions.site`.
+Roc entry points and effects stay unchanged. Normal builds and platform
+bundles omit the site. The Elm sources live in the Bifrost checkout.

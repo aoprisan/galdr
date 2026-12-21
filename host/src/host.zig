@@ -247,7 +247,9 @@ fn serve() c_int {
         std.log.err("galdr: GALDR_MAX_BODY must be a number of bytes, got \"{s}\"", .{text});
         return 2;
     } else (bifrost_host.ServeOptions{}).max_body;
+    const web = @import("ledger");
     var options: bifrost_host.ServeOptions = .{
+        .site = if (@hasDecl(web, "ledger")) web.ledger(bifrost_host) else null,
         .port = port,
         .db_path = db_path,
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,

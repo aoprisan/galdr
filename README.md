@@ -49,3 +49,18 @@ subscribe clients to topics (`docs/feeds.md`, `examples/quotes`, `just quotes-ch
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.
+
+## Run the Elm invoicing app
+
+With the normal Galdr toolchain and linker inputs installed, put Zig 0.17.0
+and Elm 0.19.1 on PATH. Check out Bifrost v0.9.0 alongside Galdr at
+`../bifrost`. Run `just ledger` and open [Ledger](http://127.0.0.1:18128/ui).
+The example uses a separate `ledger.sqlite` database. Search for or create a
+customer, select the customer and save a draft invoice with one or more lines.
+
+`just ledger-build /path/to/bifrost` builds only the executable at
+`.zig-cache/ledger`. The frontend is compiled from the Bifrost example and
+embedded into the native host. The executable serves the files directly
+and calls the existing Roc invoicing operations on the same origin. The
+recipe restores the regular platform host after linking, so run it separately
+from other platform builds. Release bundles do not include this example UI.
