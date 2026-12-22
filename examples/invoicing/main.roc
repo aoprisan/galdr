@@ -1,10 +1,11 @@
-app [ops, sources] { pf: platform "../../platform/main.roc" }
+app [ops, sources, migrations] { pf: platform "../../platform/main.roc" }
 
 ## The agent-contract reference app (agents-web-framework `reference-app/invoicing.md`):
 ## customers and draft invoices, issued with a sequential number.
 
 import pf.Op
 import pf.Source
+import pf.Migration
 import pf.Query
 import pf.Effect
 import pf.Id
@@ -485,3 +486,6 @@ expect Op.descriptor(op_named("invoice.create")).contains("\"lines\":{\"type\":\
 
 sources : List(Source)
 sources = []
+
+migrations : List(Migration)
+migrations = []

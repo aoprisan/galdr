@@ -971,3 +971,6 @@ pub extern fn roc_ingest_load(arg0: RocStr, arg1: RocStr) callconv(.c) RocStr;
 
 /// Entrypoint: ingest_for_host
 pub extern fn roc_ingest(arg0: RocStr, arg1: RocStr, arg2: RocStr) callconv(.c) RocStr;
+
+/// Entrypoint: migrate_for_host
+pub extern fn roc_migrate(arg0: RocStr, arg1: RocStr) callconv(.c) RocStr;

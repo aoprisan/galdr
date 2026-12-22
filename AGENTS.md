@@ -8,7 +8,7 @@ first. The agent-contract Hurl suite is the acceptance test.
 
 ```
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
-                   Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
+                   Effect.roc, Id.roc, Migration.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
                    outside.zig: HTTP services (docs/services.md); sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
@@ -52,6 +52,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
 | `just services-check PORT` | Runs `examples/checkout` against fake payment and mail services on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
+| `just migrate-check PORT` | Starts `examples/refunds` on a database in its first shape (part of `just test`). |
 | `just sim [SEEDS]` | Runs every example in a simulated world with faults and server kills (`docs/simulation.md`; 100 seeds each in `just test`). |
 | `just stack` | Tests the bifrost and norn checkouts next to this one, then simulates every example on them instead of the pins. |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
@@ -148,7 +149,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M22: outside calls without the lock.** The server goes on while a service answers;
       rows the op uses stay claimed (`docs/services.md`). `just services-check` reads during
       a slow charge and pays one order twice at once.
-- [ ] **M23: next.** Candidates: request and answer members Roc cannot name; free-form JSON
+- [x] **M23: migrations.** `Migration.define` and the app's `migrations` list change stored
+      rows once, before the server starts; `<app> migrate [--dry-run]`
+      (`docs/migrations.md`). `examples/refunds` has one; `just migrate-check`.
+- [ ] **M24: next.** Candidates: request and answer members Roc cannot name; free-form JSON
       fields; reproducible bundles across machines; Windows; the roc-awesome entry.
 
 ## Definition of done

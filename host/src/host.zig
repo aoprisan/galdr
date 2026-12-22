@@ -72,8 +72,12 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         for (args, 1..) |*a, i| a.* = std.mem.span(argv[i]);
         return admin(args);
     }
+    if (std.mem.eql(u8, arg, "migrate")) {
+        const dry = argc == 3 and std.mem.eql(u8, std.mem.span(argv[2]), "--dry-run");
+        if (argc == 2 or dry) return migrateDb(dry);
+    }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | migrate [--dry-run] | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -89,6 +93,13 @@ const roc_sources: galdr.sources.Runtime = .{ .load = rocIngestLoad, .ingest = r
 fn rocIngestLoad(_: ?*anyopaque, arena: std.mem.Allocator, source: []const u8, event: []const u8) error{OutOfMemory}![]const u8 {
     const rh = g_roc_host.?;
     const out = abi.roc_ingest_load(abi.RocStr.fromSlice(source, rh), abi.RocStr.fromSlice(event, rh));
+    defer out.decref(rh);
+    return arena.dupe(u8, out.asSlice());
+}
+
+fn rocMigrate(arena: std.mem.Allocator, name: []const u8, row: []const u8) error{OutOfMemory}![]const u8 {
+    const rh = g_roc_host.?;
+    const out = abi.roc_migrate(abi.RocStr.fromSlice(name, rh), abi.RocStr.fromSlice(row, rh));
     defer out.decref(rh);
     return arena.dupe(u8, out.asSlice());
 }
@@ -150,6 +161,36 @@ fn openStore(arena: std.mem.Allocator) ?bifrost_host.Store {
     };
 }
 
+/// `migrate [--dry-run]`: apply the app's migrations to GALDR_DB without serving, or try
+/// them and undo it; one JSON line per migration. Serving applies them by itself.
+fn migrateDb(dry_run: bool) c_int {
+    const gpa = std.heap.smp_allocator;
+    var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
+    var roc_host: abi.RocHost = undefined;
+    useRocEnv(&env, &roc_host);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const described = describedApp(arena, &roc_host) orelse return 1;
+    var store = openStore(arena) orelse return 1;
+    defer store.close();
+    const list = galdr.migrations(arena, described.migrations, rocMigrate) catch return 1;
+    const now: i64 = @intCast(std.Io.Clock.real.now(io).nanoseconds);
+    switch (bifrost_host.migrate.run(&store, gpa, arena, list, now, dry_run) catch |e| return adminFailed("migrating", e)) {
+        .refused => |why| {
+            std.log.err("galdr: {s}", .{why});
+            return 1;
+        },
+        .applied => |all| for (all) |m| {
+            const line = std.json.Stringify.valueAlloc(arena, .{ .migration = m.name, .table = m.table, .read = m.read, .changed = m.changed, .deleted = m.deleted, .dry_run = dry_run }, .{}) catch return 1;
+            std.Io.File.stdout().writeStreamingAll(io, line) catch return 1;
+            std.Io.File.stdout().writeStreamingAll(io, "\n") catch return 1;
+        },
+    }
+    return 0;
+}
+
 /// `approvals ...` and `jobs ...`: the human side of the approval gate, and job admin.
 fn admin(args: []const []const u8) c_int {
     const gpa = std.heap.smp_allocator;
@@ -167,6 +208,20 @@ fn admin(args: []const []const u8) c_int {
     var store = openStore(arena) orelse return 1;
     defer store.close();
     const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals, .hold_lock = true };
+    if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
+        // The op would read and write rows in a shape this database does not have yet.
+        const list = galdr.migrations(arena, described.migrations, rocMigrate) catch return 1;
+        switch (bifrost_host.migrate.pending(&store, arena, list) catch |e| return adminFailed("checking migrations", e)) {
+            .refused => |why| {
+                std.log.err("galdr: {s}", .{why});
+                return 1;
+            },
+            .todo => |t| if (t.len > 0) {
+                std.log.err("galdr: the database lacks migrations of this version: start the server or run `migrate` first", .{});
+                return 1;
+            },
+        }
+    }
     // Approving runs the op here, outside calls included, so it needs their secrets.
     if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !startServices(io, gpa, arena)) return 1;
     defer galdr.stopServices();
@@ -342,6 +397,7 @@ fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, descri
     options.tasks = try galdr.sources.install(io, gpa, described.sources, roc_sources);
     options.memory_tables = try galdr.sources.memoryTables(arena, described.sources);
     options.indexes = described.indexes;
+    options.migrations = try galdr.migrations(arena, described.migrations, rocMigrate);
     const app: bifrost_host.App = .{
         .io = io,
         .routes = galdr.install(described, roc_runtime),
@@ -614,6 +670,11 @@ fn checkHost() c_int {
             const line = std.fmt.allocPrint(arena, "{d} {s} {s}\n", .{ res.status, op.name, res.body }) catch break :run 1;
             std.Io.File.stdout().writeStreamingAll(io, line) catch break :run 1;
             if (res.status >= 500) failed = true;
+        }
+        // An unknown row, so only that the answer and its strings cross the boundary.
+        for (described.migrations) |m| {
+            const answer = rocMigrate(arena, m.name, "{\"galdr_check_host_unknown_field_to_force_a_heap_string\":true}") catch break :run 1;
+            if (galdr.parseReply(arena, answer) == null) failed = true;
         }
         break :run if (failed) 1 else 0;
     };

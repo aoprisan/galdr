@@ -2,8 +2,9 @@ platform ""
 	requires {
 		ops : List(Op),
 		sources : List(Source),
+		migrations : List(Migration),
 	}
-	exposes [Op, Query, Effect, Id, Check, Page, Source, Service]
+	exposes [Op, Query, Effect, Id, Check, Page, Source, Service, Migration]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
@@ -11,6 +12,7 @@ platform ""
 		"roc_decide": decide_for_host,
 		"roc_ingest_load": ingest_load_for_host,
 		"roc_ingest": ingest_for_host,
+		"roc_migrate": migrate_for_host,
 	}
 	hosted {}
 	targets: {
@@ -31,6 +33,7 @@ import Check
 import Page
 import Source
 import Service
+import Migration
 import JsonText
 
 ## Every op descriptor, plus contract problems, as JSON. Called once by the host at
@@ -50,6 +53,7 @@ describe_for_host = |{}|
 			("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
 			("indexes", JsonText.array(List.join(ops.map(Op.indexes_json)))),
 			("sources", JsonText.array(sources.map(Source.descriptor))),
+			("migrations", JsonText.array(migrations.map(Migration.descriptor))),
 			("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
 		],
 	)
@@ -84,6 +88,14 @@ ingest_for_host = |name, event, loaded|
 	match sources.find_first(|s| Source.name(s) == name) {
 		Ok(source) => Source.ingest(source, event, loaded)
 		Err(NotFound) => unknown_source(name)
+	}
+
+## Migration name, stored row JSON -> the new row, none to delete it, or error JSON.
+migrate_for_host : Str, Str -> Str
+migrate_for_host = |name, row|
+	match migrations.find_first(|m| Migration.name(m) == name) {
+		Ok(m) => Migration.change(m, row)
+		Err(NotFound) => JsonText.object([("ok", "false"), ("error", JsonText.object([("title", JsonText.str("No migration named ${name}"))]))])
 	}
 
 unknown_source : Str -> Str
