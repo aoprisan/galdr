@@ -10,11 +10,12 @@ first. The agent-contract Hurl suite is the acceptance test.
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
                    Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
-                   sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
+                   outside.zig: HTTP services (docs/services.md); sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
 examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
+examples/checkout  outside services: a charge, then receipts (docs/services.md)
 examples/*/sim.json the scenario each example is simulated with
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
@@ -49,6 +50,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just rest` | Runs `tests/rest.hurl` (the invoicing app's REST routes) on a fresh server (part of `just test`). |
 | `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
 | `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
+| `just services-check PORT` | Runs `examples/checkout` against fake payment and mail services on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just sim [SEEDS]` | Runs every example in a simulated world with faults and server kills (`docs/simulation.md`; 100 seeds each in `just test`). |
 | `just stack` | Tests the bifrost and norn checkouts next to this one, then simulates every example on them instead of the pins. |
@@ -132,8 +134,13 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       and server kills, and the contract's guarantees are checked on every seed. All
       four examples have a scenario; `just sim-check` is in `just test` and also proves
       that a planted bug is found. `just stack` tests the three repositories together.
-- [ ] **M19: next.** Candidates: free-form JSON fields; more than
-      one call per outside service; reproducible bundles across machines; Windows; the
+- [x] **M19: outside services.** `Service.http` and `Op.calls` declare real HTTP
+      services: secrets from the environment, path and form encoding, timeouts, refusals
+      as `Err`, outages as retryable failures. `Effect.external_as` (several calls to one
+      service), `Effect.money_through`, and `decide` in rounds, so a call can depend on
+      an earlier answer. `examples/checkout`, `just services-check`, `docs/services.md`.
+- [ ] **M20: next.** Candidates: releasing the store lock during outside calls; request
+      and answer members Roc cannot name; free-form JSON fields; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 
 ## Definition of done

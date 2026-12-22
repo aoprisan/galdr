@@ -92,7 +92,8 @@ the app first.
   database is in memory and outlives a kill, as a file would (bifrost's
   `Store.afterCrash`).
 - **The default transport.** http.zig uses its own threads. The contract suite covers it.
-- **Real outside services.** `mail.send` and `payments.transfer` are the host's fakes.
+- **Outside services.** Declared services answer as planned, always and at once; no
+  secrets are needed. `just services-check` covers refusals, outages and timeouts.
 - **The live channel**, REST routes, plan and commit: the clients call `/op/{name}` only.
 - **`GALDR_*` variables.** The simulated server runs with defaults, auto-approving.
 

@@ -103,8 +103,9 @@ Effect := [
 	Insert({ table : Str, id : Str, fields : Str }),
 	Update({ table : Str, id : Str, fields : Str }),
 	Delete({ table : Str, id : Str }),
-	External({ service : Str, request : Str }),
+	External({ service : Str, request : Str, label : Str }),
 	Money({ amount_cents : U64, currency : Str, to : Str }),
+	MoneyThrough({ service : Str, request : Str, label : Str }),
 ]
 ```
 
@@ -122,11 +123,12 @@ A `Money` effect moves money through the host's payments service, `payments.tran
 `pay_planned`, and plans and traces list it as a `money` effect. See
 `examples/refunds`.
 
-An `External` effect is a call to an outside service that the host provides
-(`host/src/outside.zig`). `decide` runs twice: first without the response, to name
-the calls; the host makes them (a plan gets the service's planned response) and runs
-`decide` again with the responses in `loaded.external`, keyed by service name with
-`.` as `_`. Type the field as optional and return the same calls both times:
+An `External` effect is a call to an outside service: one the app declares with
+`Service.http` and `Op.calls` (`docs/services.md`), or the host's fake `mail.send`.
+`decide` runs first without the response, to name the calls; the host makes them (a plan
+gets the service's planned response) and runs `decide` again with the responses in
+`loaded.external`, keyed by service name with `.` as `_`. Type the field as optional and
+repeat the calls already made; new ones may follow them. With the fake:
 
 ```roc
 SendLoaded : { invoice : Try(Invoice, [NotFound]), external ?: { mail_send : { message_id : Str } } }

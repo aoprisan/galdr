@@ -1,0 +1,11 @@
+{
+	"doc": "Each order is charged once and gets one receipt; a second payment is refused. The services answer as planned.",
+	"clients": 3,
+	"rounds": 5,
+	"steps": [
+		{ "op": "order.create", "input": { "customer": "cus_${client}", "email": "a@example.com", "total_cents": 2500 }, "as": "order" },
+		{ "op": "order.pay", "input": { "order_id": "${order.order_id}" }, "expect": { "status": "paid", "charge_id": "ch_planned", "receipt": "msg_planned" } },
+		{ "op": "order.pay", "input": { "order_id": "${order.order_id}" }, "error": "already_paid" },
+		{ "op": "order.get", "input": { "order_id": "${order.order_id}" }, "expect": { "status": "paid" } }
+	]
+}

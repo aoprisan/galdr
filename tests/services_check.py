@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Runs examples/checkout against fake payment and mail services (docs/services.md):
+what is sent, refusals, outages and retries, timeouts, redirects, plans, the approval
+gate, traces, replay, and that secrets stay in the host. Standard library only.
+
+usage: services_check.py CHECKOUT_BINARY PORT TRANSPORT
+"""
+import http.server, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+
+BIN, PORT, TRANSPORT = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+PAY_KEY, MAIL_KEY = "sk_secret_payments", "secret-mail-token"
+seen, script, acted = [], [], {}
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    """Answers from `script` if it holds something, else acts once per idempotency key."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        seen.append({"path": self.path, "headers": dict(self.headers), "body": body})
+        step = script.pop(0) if script else None
+        if step == "hang":
+            time.sleep(4)
+            return
+        if step == "drop":
+            self.close_connection = True
+            return
+        if step:
+            status, headers, text = step
+        else:
+            ident = acted.setdefault(self.headers["Idempotency-Key"], f"id_{len(acted) + 1}")
+            status, headers, text = 200, {}, json.dumps({"id": ident, "extra": [1, {"a": None}]})
+        data = text.encode()
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+fake = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+fake.daemon_threads = True
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{fake.server_port}"
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+n = 0
+
+
+def request(path, key=None, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method="GET" if body is None else "POST")
+    if key:
+        req.add_header("Idempotency-Key", key)
+    try:
+        res = opener.open(req, None if body is None else json.dumps(body).encode(), timeout=20)
+    except urllib.error.HTTPError as e:
+        res = e
+    return res.status, res.read().decode()
+
+
+def call(op, key, body):
+    status, text = request(f"/op/{op}", key, body)
+    return status, json.loads(text)
+
+
+def check(ok, what, got=None):
+    if not ok:
+        sys.exit(f"services-check ({TRANSPORT}): {what}: {got}\n{open(log).read()}")
+
+
+def order(customer="cus_1"):
+    global n
+    n += 1
+    seen.clear()
+    return call("order.create", f"o{n}", {"customer": customer, "email": "a@example.com", "total_cents": 2500})[1]["data"]["order_id"]
+
+
+def status_of(o):
+    return call("order.get", None, {"order_id": o})[1]["data"]["status"]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    log = f"{tmp}/log"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GALDR_", "PAYMENTS_", "MAIL_"))}
+    env |= {"PORT": str(PORT), "GALDR_DB": f"{tmp}/app.sqlite", "GALDR_TRANSPORT": TRANSPORT}
+    open(log, "w").close()
+
+    # Without its secrets the app refuses to serve, and names them.
+    bare = subprocess.run([BIN], env=env, capture_output=True, text=True, timeout=20)
+    check(bare.returncode == 1 and "PAYMENTS_KEY is not set" in bare.stderr and "MAIL_TOKEN is not set" in bare.stderr, "started without secrets", bare.stderr)
+
+    env |= {
+        "PAYMENTS_KEY": PAY_KEY + "\n",
+        "MAIL_TOKEN": MAIL_KEY,
+        "GALDR_SERVICE_PAY_CHARGE_URL": base + "/v1/customers/{customer}/charges",
+        "GALDR_SERVICE_MAIL_SEND_URL": base + "/mail",
+    }
+
+    def start(**more):
+        p = subprocess.Popen([BIN], env=env | more, stderr=open(log, "a"))
+        for _ in range(100):
+            try:
+                request("/_agent/ops")
+                return p
+            except OSError:
+                time.sleep(0.05)
+        check(False, "the server did not start")
+
+    server = start()
+    try:
+        # A plan calls nothing; a live call waits for a human, who runs it.
+        o = order()
+        status, plan = call("order.pay?mode=plan", "p1", {"order_id": o})
+        kinds = [e["kind"] for e in plan["plan"]["effects"]]
+        check(plan["data"]["charge_id"] == "ch_planned" and kinds.count("money") == 1 and kinds.count("external") == 2, "plan", plan)
+        status, res = call("order.pay", "a1", {"order_id": o})
+        check(status == 202 and not seen, "a payment ran without approval", res)
+        approve = [BIN, "approvals", "approve", res["approval"].rsplit("/", 1)[1]]
+        check(subprocess.run(approve, env={k: v for k, v in env.items() if k != "PAYMENTS_KEY"}, capture_output=True).returncode == 1, "approved without the secret")
+        done = subprocess.run(approve, env=env, capture_output=True, text=True)
+        check(done.returncode == 0 and status_of(o) == "paid" and len(seen) == 3, "approval", done)
+    finally:
+        server.terminate()
+        server.wait(10)
+
+    server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+    try:
+        # What is sent: the path from the request, a form body, secrets, a stable key.
+        o = order("cus/../1 é")
+        status, res = call("order.pay", "s1", {"order_id": o})
+        check(status == 200 and res["data"]["status"] == "paid", "pay", res)
+        pay, receipt, copy = seen
+        h = {k.lower(): v for k, v in pay["headers"].items()}
+        check(pay["path"] == "/v1/customers/cus%2F..%2F1%20%C3%A9/charges", "path", pay)
+        check(pay["body"] == "amount=2500&currency=eur" and h["content-type"] == "application/x-www-form-urlencoded", "form body", pay)
+        check(h["authorization"] == f"Bearer {PAY_KEY}", "bearer", pay)
+        check(json.loads(receipt["body"])["text"].endswith(res["data"]["charge_id"] + "."), "the receipt lacks the charge id", receipt)
+        mail_headers = {k.lower(): v for k, v in receipt["headers"].items()}
+        check(mail_headers["x-mail-token"] == MAIL_KEY and "authorization" not in mail_headers, "mail headers", receipt)
+        check(receipt["headers"]["Idempotency-Key"] != copy["headers"]["Idempotency-Key"], "two calls share a key", copy)
+        check(call("order.pay", "s1", {"order_id": o})[1]["data"] == res["data"] and len(seen) == 3, "a replayed answer called out again", seen)
+
+        # The trace and its replay record hold the answers and no secret.
+        trace, record = request(f"/_agent/trace/{res['trace']}")[1], request(f"/_agent/trace/{res['trace']}/replay")[1]
+        check(PAY_KEY not in trace + record and MAIL_KEY not in trace + record, "a secret in the trace", trace)
+        open(f"{tmp}/record.json", "w").write(record)
+        again = subprocess.run([BIN, "replay", f"{tmp}/record.json"], capture_output=True, text=True)
+        check(again.stdout.startswith("same ") and len(seen) == 3, "replay", again)
+
+        # A refusal reaches decide: a domain error, no mail, nothing stored.
+        o = order()
+        script[:] = [(402, {}, '{"error":"card_declined"}')]
+        status, res = call("order.pay", "d1", {"order_id": o})
+        check(res["error"]["code"] == "payment_declined" and "card_declined" in json.dumps(res) and len(seen) == 1 and status_of(o) == "unpaid", "decline", res)
+
+        # A refused receipt does not undo the payment.
+        o = order()
+        script[:] = [(200, {}, '{"id":"ch_x"}'), (422, {}, "bad address")]
+        status, res = call("order.pay", "m1", {"order_id": o})
+        check(res["data"]["receipt"] == "refused with 422" and status_of(o) == "paid", "refused receipt", res)
+
+        # Outages roll back and are retried with the same key, so the charge is one.
+        for i, broken in enumerate([(503, {}, ""), (429, {}, ""), "drop"]):
+            o = order()
+            before = len(acted)
+            script[:] = [None, broken]
+            status, res = call("order.pay", f"r{i}", {"order_id": o})
+            check(status == 500 and res["error"]["retryable"] and status_of(o) == "unpaid", f"outage {broken}", res)
+            status, res = call("order.pay", f"r{i}", {"order_id": o})
+            charges = [s["headers"]["Idempotency-Key"] for s in seen if "charges" in s["path"]]
+            check(status == 200 and len(charges) == 2 and len(set(charges)) == 1 and len(acted) == before + 3, f"retry after {broken}", (res, seen))
+
+        # A service that hangs is cut off at its timeout (2 s), and the server goes on.
+        o = order()
+        script[:] = [None, "hang"]
+        t = time.time()
+        status, res = call("order.pay", "t1", {"order_id": o})
+        check(status == 500 and 1.5 < time.time() - t < 3.5, f"timeout after {time.time() - t:.1f} s", res)
+        check(call("order.pay", "t1", {"order_id": o})[0] == 200, "retry after the timeout")
+
+        # A redirect is a refusal, not followed: the secret goes nowhere else.
+        o = order()
+        script[:] = [(307, {"Location": base + "/elsewhere"}, "")]
+        status, res = call("order.pay", "l1", {"order_id": o})
+        check(res["error"]["code"] == "payment_declined" and len(seen) == 1, "redirect", (res, seen))
+
+        # An answer past 1 MiB fails the call.
+        o = order()
+        script[:] = [(200, {}, json.dumps({"id": "x" * (1 << 20)}))]
+        check(call("order.pay", "b1", {"order_id": o})[0] == 500 and status_of(o) == "unpaid", "oversized answer")
+        logged = open(log).read()
+        check(PAY_KEY not in logged and MAIL_KEY not in logged, "a secret in the log")
+    finally:
+        server.terminate()
+        check(server.wait(10) == 0, "exit status")
+print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, redirect, trace and replay ok")
