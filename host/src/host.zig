@@ -222,8 +222,14 @@ fn admin(args: []const []const u8) c_int {
             },
         }
     }
-    // Approving runs the op here, outside calls included, so it needs their secrets.
-    if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !startServices(io, gpa, arena)) return 1;
+    // Without a server, approving runs the op here, outside calls and their secrets included.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
+        const lock = bifrost_host.ServerLock.take(io, arena, &store) catch |e| return adminFailed("looking for a server", e);
+        if (lock) |l| {
+            l.release(io);
+            if (!startServices(io, gpa, arena)) return 1;
+        }
+    }
     defer galdr.stopServices();
     const out = std.Io.File.stdout();
     const usage =
@@ -247,11 +253,15 @@ fn admin(args: []const []const u8) c_int {
         if (std.mem.eql(u8, what, "approvals") and (std.mem.eql(u8, verb, "approve") or std.mem.eql(u8, verb, "reject"))) {
             if (args.len > 4) break :blk null;
             const reason: ?[]const u8 = if (args.len == 4) args[3] else null;
-            const doc = app.decide(arena, id, std.mem.eql(u8, verb, "approve"), reason) catch |e| return switch (e) {
+            const doc = app.decideBeside(arena, id, std.mem.eql(u8, verb, "approve"), reason) catch |e| return switch (e) {
                 error.ApprovalNotFound => notice("no approval {s}", id),
                 error.ApprovalNotPending => notice("approval {s} is not pending", id),
                 else => adminFailed("deciding", e),
             };
+            if (app.approvalFailure(arena, id) catch |e| return adminFailed("reading the approval", e)) |why| {
+                std.log.err("the call failed and nothing was applied; it can be approved again: {s}", .{why});
+                return 1;
+            }
             break :blk arena.dupe([]const u8, &.{doc}) catch return 1;
         }
         if (std.mem.eql(u8, what, "jobs") and std.mem.eql(u8, verb, "cancel") and args.len == 3) {
