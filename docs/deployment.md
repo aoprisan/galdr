@@ -2,7 +2,7 @@
 
 A galdr app is one executable and one SQLite file on one machine.
 [bifrost's deployment guide](https://github.com/aoprisan/bifrost/blob/main/docs/deployment.md)
-applies to it: stopping, TLS, which paths to expose, the metrics and what they mean, backup
+applies to it: stopping, TLS, who can use what, the metrics and what they mean, backup
 and restore, durability, capacity. This page has what differs. `just operate-check` runs the
 health check, the metrics, a backup under writes, a kill and a restore on both transports.
 

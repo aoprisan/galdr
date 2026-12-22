@@ -61,6 +61,8 @@ def ws_read(s):
         data = recv_exact(s, n)
         if b0 & 0x0F == 1:
             return json.loads(data)
+        if b0 & 0x0F == 8:
+            return ("closed", int.from_bytes(data[:2], "big"))
 
 
 def check(ok, what):
@@ -95,7 +97,12 @@ def trace_of(headers):
     return "/_agent/trace/" + next(v for k, v in headers.items() if k.lower() == "x-trace-id")
 
 
-_, eve, _ = call("POST", "/v1/members", {"id": "eve", "name": "Eve"})
+_, eve, h = call("POST", "/v1/members", {"id": "eve", "name": "Eve"})
+join = trace_of(h)
+for path in (join, join + "/replay"):
+    seen = [call("GET", path, token=t)[0] for t in (eve["token"], token, None)]
+    check(seen == [200, 404, 404], f"the trace of Eve's join is hers: {seen}")
+    check(eve["token"] not in json.dumps(call("GET", path, token=eve["token"])[1]), "and does not hold her token")
 check(ws_read(sock) == {"type": "joined", "id": "eve"}, "Ana hears Eve join")
 _, _, h = call("GET", "/v1/me", token=token)
 mine = trace_of(h)
@@ -115,4 +122,5 @@ check(call("PUT", "/v1/me/photo", raw=b"x" * 70000, token=token)[0] == 413, "413
 
 check(call("DELETE", "/v1/me", token=token)[0] == 204, "Ana leaves (204: no output)")
 check(call("GET", "/v1/me", token=token)[0] == 401, "her token no longer works")
+check(ws_read(sock) == ("closed", 1008), "her socket closes")
 print("accounts_live: all passed")
