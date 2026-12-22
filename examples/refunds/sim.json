@@ -1,0 +1,11 @@
+{
+	"doc": "Each invoice is refunded once: the money moves through an outside service, and a second refund is refused.",
+	"clients": 3,
+	"rounds": 5,
+	"steps": [
+		{ "op": "invoice.record", "input": { "customer_id": "cus_${client}", "currency": "EUR", "total_cents": 2500 }, "as": "invoice" },
+		{ "op": "invoice.refund", "input": { "invoice_id": "${invoice.invoice_id}" }, "as": "refund", "expect": { "status": "refunded" } },
+		{ "op": "invoice.refund", "input": { "invoice_id": "${invoice.invoice_id}" }, "error": "already_refunded" },
+		{ "op": "invoice.get", "input": { "invoice_id": "${invoice.invoice_id}" }, "expect": { "status": "refunded", "payment_id": "${refund.payment_id}" } }
+	]
+}

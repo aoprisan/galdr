@@ -36,6 +36,34 @@ test: check
     just accounts-check 18077
     roc build examples/quotes/main.roc --output=quotes
     just quotes-check 18076
+    just sim-check 100
+
+# Every example in a simulated world (docs/simulation.md): `just sim`, `just sim 2000`.
+sim seeds="200":
+    for a in invoicing refunds accounts quotes; do roc build examples/$a/main.roc --output=$a; done
+    just sim-check {{seeds}}
+
+# The simulations on the binaries already built. The last run plants a client bug (a new
+# key for every retry) that must be found: a simulation that cannot fail proves nothing.
+sim-check seeds:
+    for a in invoicing refunds accounts quotes; do ./$a sim examples/$a/sim.json --seeds {{seeds}}; done
+    if out=$(./invoicing sim examples/invoicing/sim.json --seeds {{seeds}} --new-keys 2>&1); then echo "sim-check: the planted bug was not found"; exit 1; fi; \
+      grep -q '^FAIL seed ' <<<"$out" || { echo "$out"; exit 1; }
+
+# The three repositories against each other, from their checkouts instead of the pins:
+# norn's tests, bifrost's tests and its server under norn, then every galdr example
+# simulated on both. Needs Zig 0.17.1 as `zig` (norn's tests do). Rebuilds the regular
+# host at the end.
+stack bifrost="../bifrost" norn="../norn":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bifrost=$(realpath "{{bifrost}}"); norn=$(realpath "{{norn}}")
+    (cd "$norn" && zig build test --summary all)
+    (cd "$bifrost" && zig build test --summary all)
+    (cd "$bifrost/sim/norn" && zig build test --summary all --fork="$norn")
+    trap 'blueprint run build-host' EXIT
+    zig build --build-file host/build.zig native -Doptimize=ReleaseSafe --fork="$bifrost" --fork="$norn"
+    just sim
 
 # The human-approval gate, which the contract suite cannot cover (it auto-approves):
 # without AGENT_CONTRACT_AUTO_APPROVE, invoice.issue waits for `invoicing approvals`.

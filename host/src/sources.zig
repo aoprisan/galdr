@@ -136,6 +136,9 @@ pub fn install(io: Io, gpa: std.mem.Allocator, infos: []const Info, runtime: Run
     g_runtime = runtime;
     g_gpa = gpa;
     g_io = io;
+    // A server started again in one process (`sim`) begins with nothing: what the killed
+    // one held was freed with its allocator.
+    g_states = @splat(.{});
     var out: std.ArrayList(host.Task) = .empty;
     for (infos, 0..) |s, i| {
         try out.append(gpa, .{ .name = s.name, .run = adapter_tasks[i], .restart = .{ .min_ms = 500, .max_ms = 30_000 } });
