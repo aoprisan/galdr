@@ -48,6 +48,7 @@ describe_for_host = |{}|
 			("live", JsonText.array(ops.keep_oks(Op.live_json))),
 			("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
 			("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
+			("indexes", JsonText.array(List.join(ops.map(Op.indexes_json)))),
 			("sources", JsonText.array(sources.map(Source.descriptor))),
 			("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
 		],

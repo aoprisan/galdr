@@ -144,7 +144,7 @@ host does the I/O, Roc decides. `examples/accounts` uses all of it and
 | --- | --- | --- |
 | Accounts | `Effect.issue_credential(subject)`: two-phase, the token arrives in `loaded.external.credential_issue`; `Effect.revoke_credentials(subject)` | 64-hex bearer tokens, stored hashed, `<credential>` in traces |
 | Signed-in callers | `Op.auth(op, Required)` (401 without a token) or `Optional`; `decide` reads `loaded.caller` ("" for none) | descriptor `"auth"`, OpenAPI `security` |
-| The caller's rows | `Query.mine(table)`, `Query.find_mine(key, table, field)` (`load` cannot see the caller) | the caller's subject as id or value |
+| The caller's rows | `Query.mine(table)`, `Query.find_mine(key, table, field)`, `Query.eq_caller(field)` in a `Query.page` (`load` cannot see the caller) | the caller's subject as id or value |
 | Where a call came from | `Op.request_context(op)`: `loaded.request` = `{peer, client_ip, proxied, headers: [{name, value}]}`; `Op.presence(op)` adds `online` and `active_day` | `GALDR_CONTEXT_HEADERS`, `GALDR_TRUSTED_PROXIES` |
 | Push | `Effect.notify(subject, record)`, `Effect.notify_all(record)`: sent after commit | `GALDR_LIVE_PATH` (WebSocket; `?token=`), `GALDR_LIVE_AUTH`, `GALDR_LIVE_PRESENCE` |
 | Browsers | | `GALDR_CORS_ORIGINS` |

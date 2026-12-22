@@ -5,11 +5,11 @@
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         // 0.9.0 adds optional public sites to the shared host. Pinned by commit until the
-        // next tag: jobs finish after a restart, `Store.afterCrash`, private traces and a
-        // retry window (docs/DECISIONS.md).
+        // next tag: jobs finish after a restart, `Store.afterCrash`, private traces, a
+        // retry window, queries and indexes (docs/DECISIONS.md).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#cc52d60e52e97934116494985b5bdec1f0182510",
-            .hash = "bifrost-0.9.0-IQychxnuCgC40SNeC9w9E8Uvw5Gw6aYmXcCf4r3NUJ1g",
+            .url = "git+https://github.com/aoprisan/bifrost#5ccedddf5b0668d54eeacada359671b7326e93a3",
+            .hash = "bifrost-0.9.0-IQych3iPCwAEHYwe-YkueyxX_2J7TNM3Vwv_Ntpq6pFb",
         },
         // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
         // 0.17.1, which its tests need; the library builds on 0.17.0 as well.

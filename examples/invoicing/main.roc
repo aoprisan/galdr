@@ -25,7 +25,7 @@ Untrusted : { untrusted : Str }
 ## that are not agents; `tests/rest.hurl` checks them.
 ops : List(Op)
 ops = [
-	Op.http_error(Op.http_status(Op.http(Op.define(
+	Op.index(Op.http_error(Op.http_status(Op.http(Op.define(
 		{
 			name: "customer.create",
 			doc: "Create a customer. `currency` (EUR, RON or USD) is the currency of all its invoices. `vat_code` is optional and unique.",
@@ -41,7 +41,7 @@ ops = [
 			errors: [DuplicateVatCode],
 			next: [{ error: DuplicateVatCode, op: "customer.search", why: "find the customer that already has this VAT code" }],
 		},
-	), Post, "/customers"), 201), DuplicateVatCode, 409),
+	), Post, "/customers"), 201), DuplicateVatCode, 409), "customer", ["vat_code"]),
 	Op.define(
 		{
 			name: "customer.search",
@@ -91,23 +91,21 @@ ops = [
 			next: [{ error: InvoiceNotFound, op: "invoice.list", why: "list invoices to find the id" }],
 		},
 	), Get, "/invoices/{invoice_id}"), InvoiceNotFound, 404),
-	Op.http(Op.define(
+	Op.index(Op.http(Op.define(
 		{
 			name: "invoice.list",
 			doc: "List invoices, optionally of one customer. Returns at most `limit` (1 to 50, default 20); pass `next_cursor` back as `cursor` for the next page.",
 			effects: [Read],
 			idempotency: None,
 			checks: |input| [Check.when_present(input.?limit, |limit| Check.range("/limit", limit, 1, 50))],
-			load: |input|
-				match input.?customer_id {
-					Ok(customer_id) => [Query.find("invoices", "invoice", "customer_id", customer_id)]
-					Err(_) => [Query.all("invoices", "invoice")]
-				},
+			load: |input| [
+				Query.page("invoices", "invoice", { filter: [Query.eq_given("customer_id", input.?customer_id)], order: Query.by_id_order, after: input.?cursor, limit: input.?limit ?? 20 }),
+			],
 			decide: list_invoices,
 			errors: [],
 			next: [],
 		},
-	), Get, "/invoices"),
+	), Get, "/invoices"), "invoice", ["customer_id"]),
 	Op.job(
 		Op.define(
 			{
@@ -271,11 +269,10 @@ get_invoice = |_input, loaded| {
 ListIn : { customer_id ?: Str, cursor ?: Str, limit ?: U64 }
 InvoiceItem : { invoice_id : Str, customer_id : Str, total_cents : U64, status : Str }
 
-list_invoices : ListIn, { invoices : List(Invoice) } -> Decision({ items : List(InvoiceItem), next_cursor : Str }, Op.NoErrors)
-list_invoices = |input, loaded| {
-	page = Page.of(loaded.invoices, |i| i.invoice_id, input.?cursor, input.?limit ?? 20)
-	items = page.rows.map(|i| { invoice_id: i.invoice_id, customer_id: i.customer_id, total_cents: i.total_cents, status: i.status })
-	Ok({ output: { items, next_cursor: page.next_cursor }, effects: [] })
+list_invoices : ListIn, { invoices : { rows : List(Invoice), next_cursor : Str } } -> Decision({ items : List(InvoiceItem), next_cursor : Str }, Op.NoErrors)
+list_invoices = |_input, loaded| {
+	items = loaded.invoices.rows.map(|i| { invoice_id: i.invoice_id, customer_id: i.customer_id, total_cents: i.total_cents, status: i.status })
+	Ok({ output: { items, next_cursor: loaded.invoices.next_cursor }, effects: [] })
 }
 
 # invoice.issue

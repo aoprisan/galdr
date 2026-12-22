@@ -142,7 +142,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M20: private traces, bounded store.** bifrost `cc52d60`: traces, jobs and approvals of
       a call made with a credential are its caller's only, and finished calls are forgotten
       after `GALDR_RETRY_DAYS` (30). Checked by `just accounts-check` on both transports.
-- [ ] **M21: next.** Candidates: releasing the store lock during outside calls; request
+- [x] **M21: queries and indexes.** `Query.page` (conditions, order, cursor) and
+      `Op.index`; `find` and `find_mine` search the whole table. `invoice.list` uses both.
+      Checked by host tests, the contract suite, and a server started on an older database.
+- [ ] **M22: next.** Candidates: releasing the store lock during outside calls; request
       and answer members Roc cannot name; free-form JSON fields; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 
