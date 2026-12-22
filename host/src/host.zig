@@ -316,13 +316,26 @@ fn serve() c_int {
         std.log.err("galdr: GALDR_MAX_BODY must be a number of bytes, got \"{s}\"", .{text});
         return 2;
     } else (bifrost_host.ServeOptions{}).max_body;
+    if (getenv("GALDR_METRICS_TOKEN")) |token| if (token.len == 0) {
+        std.log.err("galdr: GALDR_METRICS_TOKEN is empty", .{});
+        return 2;
+    };
     const web = @import("ledger");
     var options: bifrost_host.ServeOptions = .{
         .site = if (@hasDecl(web, "ledger")) web.ledger(bifrost_host) else null,
+        // GALDR_ADDRESS: the IP address to listen on, e.g. 0.0.0.0 in a container.
+        .address = getenv("GALDR_ADDRESS") orelse (bifrost_host.ServeOptions{}).address,
         .port = port,
+        // GALDR_METRICS_TOKEN: serve /metrics to whoever sends it as a bearer token.
+        .metrics = if (getenv("GALDR_METRICS_TOKEN")) |token| .{ .token = token } else null,
+        // GALDR_CALLER: who GALDR_COST_BUDGET counts as one caller.
+        .caller_of = if (getenv("GALDR_CALLER")) |text| (callerOf(text) orelse {
+            std.log.err("galdr: GALDR_CALLER must be peer, proxy or credential, got \"{s}\"", .{text});
+            return 2;
+        }) else null,
         .db_path = db_path,
         .auto_approve = getenv("AGENT_CONTRACT_AUTO_APPROVE") != null,
-        .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0" },
+        .info = .{ .name = getenv("GALDR_APP_NAME") orelse "galdr app", .version = "0.1.0", .public_url = getenv("GALDR_PUBLIC_URL") },
         .transport = if (getenv("GALDR_TRANSPORT")) |t| (if (std.mem.eql(u8, t, "std_io")) .std_io else .httpz) else .httpz,
         // GALDR_CORS_ORIGINS: comma-separated origins (or *) a browser may call from.
         .cors = if (getenv("GALDR_CORS_ORIGINS")) |text| .{ .origins = splitList(arena, text) catch return 1 } else null,
@@ -405,6 +418,7 @@ fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, descri
         .auto_approve = options.auto_approve,
         .auto_approve_except = described.no_auto_approve,
         .cost_budget = budget,
+        .caller_of = options.caller_of,
         .externals = galdr.externals,
         .docs = try discovery.build(arena, described, options.info),
     };
@@ -538,6 +552,15 @@ fn liveCommands(arena: std.mem.Allocator, described: galdr.App) error{OutOfMemor
     for (described.ops) |op| if (op.live) |l| if (l.command.len > 0)
         try out.append(arena, .{ .name = l.command, .op = op.name });
     return out.items;
+}
+
+/// `GALDR_CALLER`: `peer` is the connecting address, `proxy` the client a proxy on this
+/// machine names in X-Forwarded-For, `credential` the Authorization header.
+fn callerOf(text: []const u8) ?bifrost_host.CallerFn {
+    if (std.mem.eql(u8, text, "peer")) return bifrost_host.callers.peer;
+    if (std.mem.eql(u8, text, "proxy")) return bifrost_host.callers.forwardedFor(&.{ "127.0.0.1", "::1" });
+    if (std.mem.eql(u8, text, "credential")) return bifrost_host.callers.credential;
+    return null;
 }
 
 const max_retry_days = 36_500;

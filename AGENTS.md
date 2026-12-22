@@ -53,6 +53,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just services-check PORT` | Runs `examples/checkout` against fake payment and mail services on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just migrate-check PORT` | Starts `examples/refunds` on a database in its first shape (part of `just test`). |
+| `just operate-check PORT` | Health, metrics, a backup under writes, a kill and a restore on both transports (part of `just test`). |
 | `just sim [SEEDS]` | Runs every example in a simulated world with faults and server kills (`docs/simulation.md`; 100 seeds each in `just test`). |
 | `just stack` | Tests the bifrost and norn checkouts next to this one, then simulates every example on them instead of the pins. |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
@@ -152,7 +153,9 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M23: migrations.** `Migration.define` and the app's `migrations` list change stored
       rows once, before the server starts; `<app> migrate [--dry-run]`
       (`docs/migrations.md`). `examples/refunds` has one; `just migrate-check`.
-- [ ] **M24: next.** Candidates: request and answer members Roc cannot name; free-form JSON
+- [x] **M24: operations.** Metrics, `/_agent/health`, `GALDR_ADDRESS`, `GALDR_CALLER`,
+      `GALDR_PUBLIC_URL` and `docs/deployment.md`; `just operate-check`.
+- [ ] **M25: next.** Candidates: request and answer members Roc cannot name; free-form JSON
       fields; reproducible bundles across machines; Windows; the roc-awesome entry.
 
 ## Definition of done

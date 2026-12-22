@@ -2,6 +2,11 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: Operating a server (`docs/deployment.md`, `just operate-check`; bifrost pinned
+  at `2af6880`). `GALDR_ADDRESS`, because the host only listened on 127.0.0.1 and so could
+  not serve from a container; `GALDR_PUBLIC_URL`; `GALDR_CALLER`, because behind a proxy
+  every client shared one cost budget; `GALDR_METRICS_TOKEN`, with no way to serve metrics
+  without a token, because they tell who reads them which ops are used.
 - 2026-12-22: Migrations (`Migration.define`, `docs/migrations.md`): a pure function from an
   old row to a new one, run by bifrost before the server starts, through a sixth entrypoint
   `roc_migrate`. Its order across tables matters, so it is one list the app exports, and not

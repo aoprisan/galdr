@@ -33,6 +33,7 @@ test: check
     roc build examples/refunds/main.roc --output=refunds
     just refunds-check 18078
     just migrate-check 18073
+    just operate-check 18072
     roc build examples/accounts/main.roc --output=accounts
     just accounts-check 18077
     roc build examples/quotes/main.roc --output=quotes
@@ -142,6 +143,11 @@ refunds-check port:
 # version, a row that does not fit, a dry run, and the start that migrates.
 migrate-check port:
     python3 tests/migrate_check.py ./refunds {{port}}
+
+# Operating a server (docs/deployment.md) on the invoicing app, built as ./invoicing:
+# health, metrics, a backup under writes, a kill and a restore, on both transports.
+operate-check port:
+    python3 tests/operate_check.py ./invoicing {{port}}
 
 # Accounts, request context, raw bodies and the live channel end to end
 # (examples/accounts, built as ./accounts; tests/accounts_live.py), on both transports,

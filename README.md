@@ -64,6 +64,7 @@ subscribe clients to topics (`docs/feeds.md`, `examples/quotes`, `just quotes-ch
 Outside services (`Service.http`, `Op.calls`) are real HTTP calls the host makes for an
 op, with secrets from the environment and a stable key for every retry
 (`docs/services.md`, `examples/checkout`, `just services-check`).
+`docs/deployment.md` says how to run an app in production (`just operate-check`).
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.
