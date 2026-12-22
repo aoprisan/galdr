@@ -68,7 +68,7 @@ world has changed. Check everything that can fail before naming a call.
 | `timeout_ms(s, ms)` | 10000 by default, 60000 at most. |
 
 The host reads secrets when it starts, and refuses to serve (or to run
-`approvals approve`) while one is missing. They do not reach Roc, traces, replay records
+`approvals approve` without a server) while one is missing. They do not reach Roc, traces, replay records
 or logs. Requests and answers do appear in traces, so do not put a secret in a request.
 
 `GALDR_SERVICE_<NAME>_URL`, e.g. `GALDR_SERVICE_MAIL_SEND_URL`, replaces a service's URL,
@@ -84,9 +84,9 @@ service-effects).
   row: two payments of one order charge once. A `find`, `page` or `all` counts as the
   whole table, so load by id where you can. The op's `load` and `decide` run again with
   each answer.
-- `<app> approvals approve` runs the op in its own process and keeps the database locked
-  during its calls: the server's writes wait, and fail after 5 s. Keep timeouts short. It
-  does not see which rows a call on the server is using at that moment.
+- `<app> approvals approve` lets the running server make the calls and waits for the end.
+  When a service is down, the command exits with 1 and the approval stays pending: approving
+  it again sends the same key.
 - Roc record fields start with a lowercase letter, so a service that needs or answers
   members like `MessageID` cannot be typed yet.
 - No proxy support, client certificates, compressed answers, or nested form bodies.

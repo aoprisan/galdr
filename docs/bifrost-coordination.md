@@ -157,3 +157,9 @@ merged, check that the pinned commit is on main.
 galdr pins `cfb41d3`: a server that is told to stop during an outside call exits, the job runs
 after the restart, and a job that kills the server three times is given up. Nothing to do
 in galdr.
+
+## 18. Approvals run in the server
+
+galdr pins `3cbcee1`: `App.decideBeside` hands an approved call to the running server,
+`App.approvalFailure` tells why one failed, and `ServerLock` says whether a server runs
+(and keeps a second one out).

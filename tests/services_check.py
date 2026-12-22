@@ -122,12 +122,49 @@ with tempfile.TemporaryDirectory() as tmp:
         status, res = call("order.pay", "a1", {"order_id": o})
         check(status == 202 and not seen, "a payment ran without approval", res)
         approve = [BIN, "approvals", "approve", res["approval"].rsplit("/", 1)[1]]
-        check(subprocess.run(approve, env={k: v for k, v in env.items() if k != "PAYMENTS_KEY"}, capture_output=True).returncode == 1, "approved without the secret")
-        done = subprocess.run(approve, env=env, capture_output=True, text=True)
-        check(done.returncode == 0 and status_of(o) == "paid" and len(seen) == 3, "approval", done)
+        bare_env = {k: v for k, v in env.items() if not k.startswith(("PAYMENTS_", "MAIL_"))}
+
+        # The payment service is down: the approval stays, and the next one sends its key.
+        script[:] = [(503, {}, "")]
+        failed = subprocess.run(approve, env=bare_env, capture_output=True, text=True)
+        check(failed.returncode == 1 and "approved again" in failed.stderr and status_of(o) == "unpaid", "an approval during an outage", failed)
+
+        # The server makes the call, with its own secrets, and goes on meanwhile.
+        script[:] = ["slow"]
+        done = subprocess.Popen(approve, env=bare_env, stdout=subprocess.PIPE, text=True)
+        while script:
+            time.sleep(0.01)
+        t = time.time()
+        check(call("order.create", "w1", {"customer": "c", "email": "b@example.com", "total_cents": 1})[0] == 200 and time.time() - t < 0.5, f"a write during an approval took {time.time() - t:.1f} s")
+        check(done.poll() is None, "the approval was over before the write")
+        check(done.wait(10) == 0 and '"status":"approved"' in done.stdout.read() and status_of(o) == "paid", "approval")
+        charges = [s["headers"]["Idempotency-Key"] for s in seen if "charges" in s["path"]]
+        check(len(charges) == 2 and len(set(charges)) == 1, "the second approval sent another key", seen)
+
+        # The server dies during the call: the approval waits for a human again.
+        o = order()
+        approval = call("order.pay", "a2", {"order_id": o})[1]["approval"]
+        approve = [BIN, "approvals", "approve", approval.rsplit("/", 1)[1]]
+        before = len(acted)
+        script[:] = ["slow"]
+        done = subprocess.Popen(approve, env=bare_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        while script:
+            time.sleep(0.01)
+        server.kill()
+        server.wait()
+        server = start()
+        check(done.wait(10) == 1 and "died during the call" in done.stderr.read() and status_of(o) == "unpaid", "a server killed during an approval")
+        check(json.loads(request(approval)[1])["status"] == "pending", "the approval after the kill")
     finally:
         server.terminate()
         server.wait(10)
+
+    # Without a server the command makes the call itself, so it needs the secrets.
+    check(subprocess.run(approve, env=bare_env, capture_output=True).returncode == 1, "approved without the secret")
+    done = subprocess.run(approve, env=env, capture_output=True, text=True)
+    check(done.returncode == 0 and '"status":"approved"' in done.stdout, "approval without a server", done)
+    charges = {s["headers"]["Idempotency-Key"] for s in seen if "charges" in s["path"]}
+    check(len(charges) == 1 and len(acted) == before + 3, "one charge across the kill", seen)
 
     server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
     try:
@@ -246,4 +283,4 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
-print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")
+print(f"services-check ({TRANSPORT}): secrets, approvals (outage, writes meanwhile, kill, no server), encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")

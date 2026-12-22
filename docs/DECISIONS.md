@@ -2,6 +2,9 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: `approvals approve` leaves the call to the running server (bifrost pinned at
+  `3cbcee1`, whose decisions give the reasons). The command needs the services' secrets only
+  when no server runs. A call that failed for a passing reason can be approved again.
 - 2026-12-22: bifrost pinned at `cfb41d3`, which exits when told to stop while a job waits for a
   service (it did not), and gives up a job during which the server died three times.
   `just services-check` now stops the server during a charge.
