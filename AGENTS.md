@@ -145,9 +145,11 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M21: queries and indexes.** `Query.page` (conditions, order, cursor) and
       `Op.index`; `find` and `find_mine` search the whole table. `invoice.list` uses both.
       Checked by host tests, the contract suite, and a server started on an older database.
-- [ ] **M22: next.** Candidates: releasing the store lock during outside calls; request
-      and answer members Roc cannot name; free-form JSON fields; reproducible bundles across machines; Windows; the
-      roc-awesome entry.
+- [x] **M22: outside calls without the lock.** The server goes on while a service answers;
+      rows the op uses stay claimed (`docs/services.md`). `just services-check` reads during
+      a slow charge and pays one order twice at once.
+- [ ] **M23: next.** Candidates: request and answer members Roc cannot name; free-form JSON
+      fields; reproducible bundles across machines; Windows; the roc-awesome entry.
 
 ## Definition of done
 

@@ -131,6 +131,13 @@ version, move the pin to the tag.
 
 ## 13. Queries and indexes
 
-galdr pins `5ccedde` on bifrost's branch `claude/admiring-hypatia-txhtlx`: `Tx.select`
+`Tx.select`
 behind `Query.find`, `find_mine` and `page`, `ServeOptions.indexes` from `Op.index`, and
-`host.invalidCursor`. Once that branch is merged, check that the pinned commit is on main.
+`host.invalidCursor` (aoprisan/bifrost#29).
+
+## 14. Outside calls without the store lock
+
+galdr pins `8925546` on bifrost's branch `claude/admiring-hypatia-txhtlx`: a live call
+releases the lock while a service answers and holds claims on its rows. galdr only sets
+`App.hold_lock` for the `approvals` command. Once that branch is merged, check that the
+pinned commit is on main.
