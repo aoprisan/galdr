@@ -139,7 +139,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       as `Err`, outages as retryable failures. `Effect.external_as` (several calls to one
       service), `Effect.money_through`, and `decide` in rounds, so a call can depend on
       an earlier answer. `examples/checkout`, `just services-check`, `docs/services.md`.
-- [ ] **M20: next.** Candidates: releasing the store lock during outside calls; request
+- [x] **M20: private traces, bounded store.** bifrost `cc52d60`: traces, jobs and approvals of
+      a call made with a credential are its caller's only, and finished calls are forgotten
+      after `GALDR_RETRY_DAYS` (30). Checked by `just accounts-check` on both transports.
+- [ ] **M21: next.** Candidates: releasing the store lock during outside calls; request
       and answer members Roc cannot name; free-form JSON fields; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 

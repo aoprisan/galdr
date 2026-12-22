@@ -2,6 +2,15 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: bifrost is pinned at `cc52d60` (aoprisan/bifrost#28), still by commit until
+  its next tag. Two things change for apps:
+  - The trace, replay record, job and approval of a call made with a credential are
+    served to the same member only; others get a 404. Reading one with `curl`, for
+    `<app> replay` say, now needs that call's token. `<app> jobs` and `approvals` still
+    show everything.
+  - Finished calls are forgotten after 30 days, so a key sent again later makes a new
+    call. `GALDR_RETRY_DAYS` changes that (0: forever). It is an environment variable, not
+    app code, like the other server limits.
 - 2026-12-22: Outside services are declared in Roc and called by the host
   (`Service.http`, `Op.calls`, `docs/services.md`).
   - They hang on ops, not on a third list in the app header, so existing apps compile
@@ -26,7 +35,7 @@ Newest first: date, decision, why.
   idempotency key. norn is pinned by its tag `v0.2.0`. It declares Zig 0.17.1, for its
   own tests; Zig does not enforce that on dependencies, and the simulations give the
   same digests on 0.17.0 and 0.17.1, so the host stays on the template's 0.17.0.
-  bifrost is pinned by commit (`152fbd3`) until its next tag, for `Store.afterCrash` and
+  bifrost is pinned by commit (then `152fbd3`) until its next tag, for `Store.afterCrash` and
   for jobs that finish after a restart.
 - 2026-12-16: Sources, live topics and quiet reads on bifrost 0.8.0 (M14 to M17,
   `docs/feeds.md` section 0). Deviations from the design in that document:

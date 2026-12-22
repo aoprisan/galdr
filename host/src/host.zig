@@ -297,6 +297,11 @@ fn serve() c_int {
             std.log.err("galdr: GALDR_NOT_FOUND must be agent or rest, got \"{s}\"", .{text});
             return 2;
         } else .agent,
+        // GALDR_RETRY_DAYS: how long a finished call is remembered (default 30, 0 forever).
+        .retry_window_ns = retryWindow(getenv("GALDR_RETRY_DAYS")) orelse {
+            std.log.err("galdr: GALDR_RETRY_DAYS must be a number of days from 0 (forever) to {d}, got \"{s}\"", .{ max_retry_days, getenv("GALDR_RETRY_DAYS").? });
+            return 2;
+        },
         // GALDR_CONTEXT_HEADERS: request headers ops with `Op.context` see.
         .context_headers = if (getenv("GALDR_CONTEXT_HEADERS")) |text| splitList(arena, text) catch return 1 else &.{},
         // GALDR_TRUSTED_PROXIES: addresses whose X-Forwarded-For is believed.
@@ -476,6 +481,23 @@ fn liveCommands(arena: std.mem.Allocator, described: galdr.App) error{OutOfMemor
     for (described.ops) |op| if (op.live) |l| if (l.command.len > 0)
         try out.append(arena, .{ .name = l.command, .op = op.name });
     return out.items;
+}
+
+const max_retry_days = 36_500;
+
+/// `GALDR_RETRY_DAYS` in nanoseconds; bifrost's default when unset, null when invalid.
+fn retryWindow(text: ?[]const u8) ?i64 {
+    const days = std.fmt.parseInt(u32, text orelse return bifrost_host.default_retry_window_ns, 10) catch return null;
+    if (days > max_retry_days) return null;
+    return @as(i64, days) * std.time.ns_per_day;
+}
+
+test "GALDR_RETRY_DAYS: unset, forever, a number of days, invalid" {
+    try std.testing.expectEqual(@as(?i64, 30 * std.time.ns_per_day), retryWindow(null));
+    try std.testing.expectEqual(@as(?i64, 0), retryWindow("0"));
+    try std.testing.expectEqual(@as(?i64, 7 * std.time.ns_per_day), retryWindow("7"));
+    try std.testing.expect(retryWindow("36500") != null);
+    for ([_][]const u8{ "", "-1", "1.5", "36501", "week" }) |bad| try std.testing.expect(retryWindow(bad) == null);
 }
 
 /// A whole-number environment variable, 0 when unset; null (after logging) when it

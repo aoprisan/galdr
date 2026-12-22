@@ -90,6 +90,19 @@ check(status == 200 and me == {"id": "ana", "name": "Ana", "ip": "203.0.113.9", 
 status, err, _ = call("GET", "/v1/me")
 check(status == 401 and "error" in err, "401 without a token")
 
+# Traces hold inputs and records: one made with a token is its caller's only.
+def trace_of(headers):
+    return "/_agent/trace/" + next(v for k, v in headers.items() if k.lower() == "x-trace-id")
+
+
+_, eve, _ = call("POST", "/v1/members", {"id": "eve", "name": "Eve"})
+check(ws_read(sock) == {"type": "joined", "id": "eve"}, "Ana hears Eve join")
+_, _, h = call("GET", "/v1/me", token=token)
+mine = trace_of(h)
+for path in (mine, mine + "/replay"):
+    seen = [call("GET", path, token=t)[0] for t in (token, eve["token"], None)]
+    check(seen == [200, 404, 404], f"Ana's trace is shown to her only: {seen}")
+
 check(call("POST", "/v1/ping", {}, token=token)[0] == 200, "ping")
 check(ws_read(sock) == {"type": "pong"}, "Ana hears her pong")
 call("POST", "/v1/members", {"id": "bo", "name": "Bo"})
