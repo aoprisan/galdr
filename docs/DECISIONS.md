@@ -2,6 +2,21 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: Outside services are declared in Roc and called by the host
+  (`Service.http`, `Op.calls`, `docs/services.md`).
+  - They hang on ops, not on a third list in the app header, so existing apps compile
+    unchanged and each op can reach only what it lists.
+  - A refusal (4xx, 3xx) is an answer, `Err({ status, body })`: only the app knows what a
+    declined card means. An outage is not: rolling back and retrying with the same key is
+    always right, so `decide` never sees one.
+  - `decide` now runs in rounds, not two phases: it repeats the calls made and may add
+    more. With all calls named up front, a declined charge would still mail a receipt.
+    Apps written for two phases behave as before.
+  - A plan and `<app> sim` use the declared `planned` body. Secrets are read at startup by
+    the host; a missing one stops it, rather than failing the first payment.
+  - The `mail.send` and `payments.transfer` fakes stay for the contract's reference app.
+    An op that relies on them is named in a warning at startup, and a fake never answers
+    for a service the app declares.
 - 2026-12-22: `<app> sim` (`host/src/sim.zig`, `docs/simulation.md`) runs the app, its
   server and its clients in a norn world. It is a subcommand of every app, like
   `replay`, not a separate package as in bifrost: a Roc author has no Zig build to add

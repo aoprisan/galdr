@@ -61,6 +61,9 @@ Sources (`Source.define`) relay a live outside system without hosted effects: a 
 adapter (`tcp-frames`, `websocket-json`, `http-poll`, `mqtt`, `fake-ticks`) does the
 I/O and Roc decides what each event writes, publishes or sends; live-channel ops
 subscribe clients to topics (`docs/feeds.md`, `examples/quotes`, `just quotes-check`).
+Outside services (`Service.http`, `Op.calls`) are real HTTP calls the host makes for an
+op, with secrets from the environment and a stable key for every retry
+(`docs/services.md`, `examples/checkout`, `just services-check`).
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.
