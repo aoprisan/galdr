@@ -156,7 +156,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/host.zig"),
             .target = native_target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "bifrost_host", .module = b.dependency("bifrost", .{ .target = native_target, .optimize = optimize }).module("bifrost_host") }},
+            .imports = &.{
+                .{ .name = "bifrost_host", .module = b.dependency("bifrost", .{ .target = native_target, .optimize = optimize }).module("bifrost_host") },
+                .{ .name = "norn", .module = b.dependency("norn", .{ .target = native_target, .optimize = optimize }).module("norn") },
+            },
         }),
     });
     host_tests.root_module.addOptions("ledger", b.addOptions());
@@ -211,7 +214,10 @@ fn buildHostLib(
             .optimize = optimize,
             .strip = optimize != .debug,
             .pic = true,
-            .imports = &.{.{ .name = "bifrost_host", .module = bifrost_host }},
+            .imports = &.{
+                .{ .name = "bifrost_host", .module = bifrost_host },
+                .{ .name = "norn", .module = b.dependency("norn", .{ .target = target, .optimize = optimize }).module("norn") },
+            },
         }),
     });
     if (ledger) |site| {

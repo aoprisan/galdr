@@ -13,16 +13,21 @@
 //! that changed. `invoicing approvals [list [--all] | approve ID [REASON] | reject ID
 //! [REASON]]` is how a human decides on calls waiting for approval, and `invoicing jobs
 //! [list [--all] | cancel ID]` shows and cancels background jobs; both work on GALDR_DB
-//! while the server runs.
+//! while the server runs. `invoicing sim <scenario.json>...` runs the server and its
+//! clients in a simulated world with faults and kills (`sim.zig`, docs/simulation.md).
 const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("roc_platform_abi.zig");
 const bifrost_host = @import("bifrost_host");
 const galdr = @import("galdr.zig");
 const discovery = @import("discovery.zig");
+const norn = @import("norn");
+const simulator = @import("sim.zig");
 
 pub const std_options: std.Options = .{
     .allow_stack_tracing = false,
+    // Inside `sim`, a log line goes to its simulated host; elsewhere this is std's default.
+    .logFn = norn.logFn,
 };
 
 /// Private RocHost used by host helpers and the exported runtime symbols.
@@ -55,6 +60,12 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         for (files, 2..) |*f, i| f.* = std.mem.span(argv[i]);
         return replayFiles(files);
     }
+    if (std.mem.eql(u8, arg, "sim")) {
+        const args = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 2)) catch return 1;
+        defer std.heap.smp_allocator.free(args);
+        for (args, 2..) |*a, i| a.* = std.mem.span(argv[i]);
+        return simulate(args);
+    }
     if (std.mem.eql(u8, arg, "approvals") or std.mem.eql(u8, arg, "jobs")) {
         const args = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 1)) catch return 1;
         defer std.heap.smp_allocator.free(args);
@@ -62,7 +73,7 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         return admin(args);
     }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -296,10 +307,6 @@ fn serve() c_int {
             return 2;
         },
     } else null;
-    // Sources: their tasks, the tables they keep in memory, and shutdown on SIGINT /
-    // SIGTERM (tasks and the server stop; the process exits 0).
-    options.tasks = galdr.sources.install(io, gpa, described.sources, roc_sources) catch return 1;
-    options.memory_tables = galdr.sources.memoryTables(arena, described.sources) catch return 1;
     var shutdown: bifrost_host.Shutdown = .{};
     bifrost_host.handleSignals(&shutdown);
     options.shutdown = &shutdown;
@@ -308,24 +315,140 @@ fn serve() c_int {
         break;
     };
     if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
-    const app: bifrost_host.App = .{
-        .io = io,
-        .routes = galdr.install(described, roc_runtime),
-        .store = &store,
-        .auto_approve = options.auto_approve,
-        .auto_approve_except = described.no_auto_approve,
-        .cost_budget = budget,
-        .externals = galdr.externals,
-        .docs = discovery.build(arena, described, options.info) catch {
-            std.log.err("galdr: out of memory building the discovery documents", .{});
-            return 1;
-        },
-    };
-    bifrost_host.serve(io, gpa, &app, options) catch |err| {
+    serveApp(io, gpa, arena, described, &store, options, budget) catch |err| {
         std.log.err("galdr: server stopped: {s}", .{@errorName(err)});
         return 1;
     };
     return 0;
+}
+
+/// Serve the described app on `io` and `store` until it is shut down: what `serve` and
+/// `sim` share. `arena` lives as long as the server.
+fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, described: galdr.App, store: *bifrost_host.Store, base: bifrost_host.ServeOptions, budget: ?bifrost_host.CostBudget) !void {
+    var options = base;
+    // Sources: their tasks and the tables they keep in memory. Tasks and the server stop
+    // on `options.shutdown` (SIGINT / SIGTERM in `serve`; the process exits 0).
+    options.tasks = try galdr.sources.install(io, gpa, described.sources, roc_sources);
+    options.memory_tables = try galdr.sources.memoryTables(arena, described.sources);
+    const app: bifrost_host.App = .{
+        .io = io,
+        .routes = galdr.install(described, roc_runtime),
+        .store = store,
+        .auto_approve = options.auto_approve,
+        .auto_approve_except = described.no_auto_approve,
+        .cost_budget = budget,
+        .externals = galdr.externals,
+        .docs = try discovery.build(arena, described, options.info),
+    };
+    return bifrost_host.serve(io, gpa, &app, options);
+}
+
+/// The app under simulation, described once: Roc is pure, so every server start sees it.
+var g_sim_app: galdr.App = undefined;
+
+fn simServer(init: std.process.Init, store: *bifrost_host.Store) anyerror!void {
+    return serveApp(init.io, init.gpa, init.arena.allocator(), g_sim_app, store, .{
+        .address = "0.0.0.0",
+        .port = 8080,
+        .transport = .std_io,
+        .auto_approve = true,
+        .info = .{ .name = "galdr app", .version = "0.1.0" },
+    }, null);
+}
+
+fn simKeyed(op: []const u8) bool {
+    for (g_sim_app.ops) |o| if (std.mem.eql(u8, o.name, op)) return o.key_required;
+    return false;
+}
+
+/// `sim <scenario.json>... [--seeds N] [--seed 0x...] [--faults swarm|none] [--no-kill]
+/// [--new-keys] [--trace FILE]`. Prints one line per scenario; exits 1 on a failure.
+fn simulate(args: []const []const u8) c_int {
+    const gpa = std.heap.smp_allocator;
+    var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
+    var roc_host: abi.RocHost = undefined;
+    useRocEnv(&env, &roc_host);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var options: simulator.Options = .{};
+    var files: std.ArrayList([]const u8) = .empty;
+    var trace_path: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (!std.mem.startsWith(u8, a, "--")) {
+            files.append(arena, a) catch return 1;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--no-kill")) {
+            options.kill = false;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--new-keys")) {
+            options.new_keys = true;
+            continue;
+        }
+        i += 1;
+        if (i == args.len) return simUsage();
+        const v = args[i];
+        if (std.mem.eql(u8, a, "--seeds")) {
+            options.seeds.count = std.fmt.parseInt(u32, v, 10) catch return simUsage();
+        } else if (std.mem.eql(u8, a, "--seed")) {
+            const first = std.fmt.parseInt(u64, v, 0) catch return simUsage();
+            if (first == 0) return simUsage();
+            options.seeds = .{ .first = first, .count = 1 };
+        } else if (std.mem.eql(u8, a, "--faults")) {
+            options.faults = std.meta.stringToEnum(norn.Faults, v) orelse return simUsage();
+        } else if (std.mem.eql(u8, a, "--trace")) {
+            trace_path = v;
+        } else return simUsage();
+    }
+    if (files.items.len == 0 or options.seeds.count == 0) return simUsage();
+
+    g_sim_app = describedApp(arena, &roc_host) orelse return 1;
+    var trace_buffer: [64 << 10]u8 = undefined;
+    var trace_file: ?std.Io.File = null;
+    defer if (trace_file) |f| f.close(io);
+    var trace_writer: std.Io.File.Writer = undefined;
+    if (trace_path) |path| {
+        trace_file = std.Io.Dir.cwd().createFile(io, path, .{}) catch |e| {
+            std.log.err("{s}: cannot write ({s})", .{ path, @errorName(e) });
+            return 1;
+        };
+        trace_writer = trace_file.?.writer(io, &trace_buffer);
+        options.trace = &trace_writer.interface;
+    }
+    defer if (options.trace) |t| t.flush() catch {};
+
+    const out = std.Io.File.stdout();
+    for (files.items) |path| {
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20)) catch |e| {
+            std.log.err("{s}: cannot read ({s})", .{ path, @errorName(e) });
+            return 1;
+        };
+        const scenario = simulator.parse(arena, text) catch return 1;
+        for ([_][]const simulator.Step{ scenario.steps, scenario.finally }) |steps| for (steps) |s| {
+            for (g_sim_app.ops) |o| (if (std.mem.eql(u8, o.name, s.op)) break) else {
+                std.log.err("{s}: the app has no op {s}", .{ path, s.op });
+                return 1;
+            }
+        };
+        const r = simulator.run(gpa, &scenario, simServer, simKeyed, options) catch |e| {
+            if (e == error.OutOfMemory) std.log.err("sim: out of memory", .{});
+            return 1;
+        };
+        const line = std.fmt.allocPrint(arena, "ok {s}: {d} seeds, {d} attempts ({d} retries), {d} cuts, {d} kills, {d} records each time, digest 0x{x:0>16}\n", .{ path, r.seeds, r.attempts, r.retries, r.cuts, r.kills, r.records, r.digest }) catch return 1;
+        out.writeStreamingAll(io, line) catch return 1;
+    }
+    return 0;
+}
+
+fn simUsage() c_int {
+    std.log.err("usage: sim <scenario.json>... [--seeds N | --seed 0x...] [--faults swarm|none] [--no-kill] [--new-keys] [--trace FILE] (docs/simulation.md)", .{});
+    return 2;
 }
 
 /// The live channel's commands: each `Op.live_command`.
@@ -502,4 +625,5 @@ test "RocStr round-trips host bytes through the Roc allocator" {
 test {
     _ = galdr;
     _ = discovery;
+    _ = simulator;
 }

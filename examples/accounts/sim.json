@@ -1,0 +1,12 @@
+{
+	"doc": "Members join, use the credential they were given and store a photo. A retried join must return the same token.",
+	"clients": 4,
+	"rounds": 3,
+	"steps": [
+		{ "op": "member.join", "input": { "id": "m${client}${round}", "name": "Member ${client}" }, "as": "member" },
+		{ "op": "member.join", "input": { "id": "m${client}${round}", "name": "Somebody else" }, "error": "id_taken" },
+		{ "op": "member.me", "auth": "${member.token}", "expect": { "id": "m${client}${round}", "name": "Member ${client}" } },
+		{ "op": "member.photo", "auth": "${member.token}", "input": { "photo": "QUJDRA==" }, "expect": { "bytes": 6 } },
+		{ "op": "member.me", "error": "unauthorized" }
+	]
+}

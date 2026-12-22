@@ -4,11 +4,17 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
-        // 0.9.0 adds optional public sites to the shared host.
-        // Pinned by tag (and hash); see docs/DECISIONS.md (M3).
+        // 0.9.0 adds optional public sites to the shared host. Pinned by commit until the
+        // next tag: jobs finish after a restart, and `Store.afterCrash` (docs/DECISIONS.md).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#v0.9.0",
-            .hash = "bifrost-0.9.0-IQych1B-CgDeH0pZ9t6NfD0RUGjgfhkxDFiJoBHq7WnQ",
+            .url = "git+https://github.com/aoprisan/bifrost#152fbd3dea7e382ca4a33cfa1c3e80298d4543b3",
+            .hash = "bifrost-0.9.0-IQychzmdCgANbow3xWqJ7roIxKjMhAzGgAB-_qpe1wWb",
+        },
+        // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
+        // 0.17.1, which its tests need; the library builds on 0.17.0 as well.
+        .norn = .{
+            .url = "git+https://github.com/aoprisan/norn#v0.2.0",
+            .hash = "norn-0.2.0-q6eg0cBaBgCDtUwYMok_Kpe4IKckaKvPTvrz97GqMLYB",
         },
     },
     .fingerprint = 0x71de07ab6fb33504,

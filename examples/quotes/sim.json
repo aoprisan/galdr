@@ -1,0 +1,6 @@
+{
+	"doc": "Reads while the source ticks. The source, its memory records and the server are killed and start again.",
+	"clients": 3,
+	"rounds": 5,
+	"steps": [{ "op": "tickers.list" }, { "op": "quotes.list" }, { "op": "server.health" }]
+}

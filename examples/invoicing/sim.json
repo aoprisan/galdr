@@ -1,0 +1,36 @@
+{
+	"doc": "Each client creates customers, invoices them and issues the invoices, retrying whatever got no answer.",
+	"clients": 3,
+	"rounds": 4,
+	"steps": [
+		{
+			"op": "customer.create",
+			"input": { "name": "Client ${client} no. ${round}", "currency": "EUR", "vat_code": "RO${client}${round}" },
+			"as": "customer"
+		},
+		{
+			"op": "customer.create",
+			"input": { "name": "Same VAT code", "currency": "EUR", "vat_code": "RO${client}${round}" },
+			"error": "duplicate_vat_code"
+		},
+		{
+			"op": "invoice.create",
+			"input": {
+				"customer_id": "${customer.customer_id}",
+				"lines": [
+					{ "description": "Consulting, round ${round}", "amount_cents": 12500 },
+					{ "description": "Travel", "amount_cents": 800 }
+				]
+			},
+			"as": "invoice",
+			"expect": { "total_cents": 13300 }
+		},
+		{ "op": "invoice.issue", "input": { "invoice_id": "${invoice.invoice_id}" }, "expect": { "status": "issued" } },
+		{ "op": "invoice.get", "input": { "invoice_id": "${invoice.invoice_id}" }, "expect": { "status": "issued", "total_cents": 13300 } },
+		{ "op": "invoice.totals", "input": { "customer_id": "${customer.customer_id}" }, "expect": { "invoices": 1, "total_cents": 13300 } }
+	],
+	"finally": [
+		{ "op": "invoice.list", "input": { "limit": 50 }, "count": { "items": "${total}" } },
+		{ "op": "customer.search", "input": { "query": "Client", "limit": 50 }, "count": { "items": "${total}" } }
+	]
+}
