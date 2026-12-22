@@ -2,6 +2,10 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: What limits a server (bifrost pinned at `494e524`; its `docs/bench.md` has the
+  numbers, for ops in Zig). A call's trace is written out after it lets go of the store.
+  An op that reads a whole table stops the others while it reads, also as a job: use
+  `Query.page` with an index, and `Op.trace` for one that must read much.
 - 2026-12-22: A token and what it opened (bifrost pinned at `acc0f6c`, whose decisions give the
   reasons). `Effect.revoke_credentials` closes the subject's live connections, the trace of an
   anonymous call that answers a token is its subject's, no trace holds a valid token, and a

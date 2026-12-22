@@ -175,3 +175,8 @@ here `GALDR_DURABLE_WRITES`).
 galdr pins `acc0f6c`: four ways past the documented limits are closed (tokens in traces, the
 trace of a registration, another caller's commit token, live connections after a revocation).
 bifrost's `docs/deployment.md` (Who can use what) maps the rest, and what is left to the app.
+
+## 21. What limits the server
+
+galdr pins `494e524`: traces are written out without the store lock, and
+`bifrost_store_hold_seconds` measures how busy it is. Not measured with Roc ops yet.
