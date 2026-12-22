@@ -89,4 +89,12 @@ pub fn main(init: std.process.Init) !void {
         copied += 1;
     }
     if (copied < 20) return error.TooFewInputs;
+
+    // Their license goes with them into the bundle.
+    const env = try std.process.run(arena, io, .{ .argv = &.{ zig, "env" } });
+    const key = ".lib_dir = \"";
+    const from = (std.mem.find(u8, env.stdout, key) orelse return error.NoLibDir) + key.len;
+    const quoted = env.stdout[from - 1 .. from + (std.mem.findScalar(u8, env.stdout[from..], '"') orelse return error.NoLibDir) + 1];
+    const lib_dir = try std.zig.string_literal.parseAlloc(arena, quoted);
+    try cwd.copyFile(try std.fs.path.join(arena, &.{ lib_dir, "libc", "mingw", "COPYING" }), out, "MINGW-W64-LICENSE.txt", io, .{});
 }

@@ -65,6 +65,8 @@ Outside services (`Service.http`, `Op.calls`) are real HTTP calls the host makes
 op, with secrets from the environment and a stable key for every retry
 (`docs/services.md`, `examples/checkout`, `just services-check`).
 `docs/deployment.md` says how to run an app in production (`just operate-check`).
+An app is one executable for Linux, macOS or Windows, built from any of them
+(`docs/release.md`, Targets).
 `just bundle` builds the release platform bundle and checks it (`docs/release.md`).
 Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain setup is in
 `docs/toolchain.md`.
@@ -72,7 +74,7 @@ Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain
 ## Run the Elm invoicing app
 
 With the normal Galdr toolchain and linker inputs installed, put Zig 0.17.0
-and Elm 0.19.1 on PATH. Check out Bifrost v0.9.0 alongside Galdr at
+and Elm 0.19.1 on PATH. Check out Bifrost v0.10.0 alongside Galdr at
 `../bifrost`. Run `just ledger` and open [Ledger](http://127.0.0.1:18128/ui).
 The example uses a separate `ledger.sqlite` database. Search for or create a
 customer, select the customer and save a draft invoice with one or more lines.

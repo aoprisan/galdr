@@ -24,7 +24,7 @@ just bundle
 4. `blueprint run sbom` writes the SPDX SBOM next to the archive.
 5. The release gate: it unpacks the archive into the Roc package cache under its hash,
    then builds the invoicing app from the **release URL** the way a user's app would.
-   The x64 and arm64 musl builds must both succeed, and the x64 binary runs
+   The x64 musl, arm64 musl and x64mingw builds must succeed, and the x64 binary runs
    `--check-host`, the replay fixtures and the whole agent-contract suite.
 
 The last line printed is the platform URL for the app header:
@@ -36,8 +36,8 @@ app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0
 The archive name is a content hash. `build-release` makes the host libraries the same bytes
 on every x86-64 Linux machine: it compiles on one CPU, because the names of some symbols say
 which compiler thread made them, with Zig's cache inside the checkout, and blanks the cache
-keys that static libraries hold (`host/tools/mingw_inputs.zig`). Before 0.7.0 a local build
-had another name than CI's. The release URL is the one CI publishes.
+keys that static libraries hold (`host/tools/mingw_inputs.zig`). Two builds in different directories were compared
+file by file (2026-12-22). Before 0.7.0 a local build had another name than CI's. The release URL is the one CI publishes.
 
 ## Releases
 

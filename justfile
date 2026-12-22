@@ -228,7 +228,7 @@ serve-and-hurl port +files:
 # The platform bundle (.tar.zst) for every target, in `dir`, with an SBOM, plus the
 # release gate: the invoicing app, built from the bundle as a user would get it,
 # replays the fixtures and passes the whole contract suite (docs/release.md).
-bundle dir=".zig-cache/release-platform" version="0.4.0":
+bundle dir=".zig-cache/release-platform" version="0.7.0":
     #!/usr/bin/env bash
     set -euo pipefail
     blueprint run build-release
@@ -251,6 +251,7 @@ bundle dir=".zig-cache/release-platform" version="0.4.0":
     sed "1s|.*|app [ops, sources, migrations] { pf: platform \"$url\" }|" examples/invoicing/main.roc > "$app/main.roc"
     roc build "$app/main.roc" --output="$app/invoicing"
     roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
+    roc build "$app/main.roc" --target=x64mingw --output="$app/invoicing.exe"
     "$app/invoicing" --check-host
     "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch
