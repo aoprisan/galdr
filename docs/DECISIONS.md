@@ -2,6 +2,12 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: Other requests go on while an outside service answers (bifrost pinned at
+  `8925546`, whose decisions and `docs/bench.md` give the reasons and numbers). `load` and
+  `decide` run again after each answer, which pure functions allow; the service is still
+  called once. Rows the op loaded or wrote stay claimed until it ends, so two payments of
+  one order charge once. `approvals approve` runs beside the server and keeps the database
+  lock instead.
 - 2026-12-22: `Query.page` loads one page of a table's rows, filtered, ordered and with
   the next cursor, and `Op.index` declares the indexes that keep it fast. bifrost is
   pinned at `5ccedde`, which has both underneath.

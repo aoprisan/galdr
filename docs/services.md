@@ -79,7 +79,14 @@ service-effects).
 
 ## Limits
 
-- The store is locked during a call: every other request waits. Keep timeouts short.
+- Other requests go on while a service answers. Until the op ends, a write to a row it
+  loaded or wrote waits, and so does another op that would call a service with such a
+  row: two payments of one order charge once. A `find`, `page` or `all` counts as the
+  whole table, so load by id where you can. The op's `load` and `decide` run again with
+  each answer.
+- `<app> approvals approve` runs the op in its own process and keeps the database locked
+  during its calls: the server's writes wait, and fail after 5 s. Keep timeouts short. It
+  does not see which rows a call on the server is using at that moment.
 - Roc record fields start with a lowercase letter, so a service that needs or answers
   members like `MessageID` cannot be typed yet.
 - No proxy support, client certificates, compressed answers, or nested form bodies.

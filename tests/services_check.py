@@ -22,6 +22,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
         if step == "hang":
             time.sleep(4)
             return
+        if step == "slow":
+            time.sleep(1)
+            step = None
         if step == "drop":
             self.close_connection = True
             return
@@ -181,6 +184,28 @@ with tempfile.TemporaryDirectory() as tmp:
         check(status == 500 and 1.5 < time.time() - t < 3.5, f"timeout after {time.time() - t:.1f} s", res)
         check(call("order.pay", "t1", {"order_id": o})[0] == 200, "retry after the timeout")
 
+        # While a service answers, the server goes on; a second payment of the same order
+        # waits for the first and is then refused, so the order is charged once.
+        o = order()
+        before = len(acted)
+        script[:] = ["slow"]
+        got = {}
+        pay = lambda key: got.__setitem__(key, call("order.pay", key, {"order_id": o}))
+        first = threading.Thread(target=pay, args=("p1",))
+        first.start()
+        while script:
+            time.sleep(0.01)
+        second = threading.Thread(target=pay, args=("p2",))
+        second.start()
+        t = time.time()
+        check(status_of(o) == "unpaid" and time.time() - t < 0.5, f"a read during a slow charge took {time.time() - t:.1f} s")
+        check(first.is_alive(), "the slow charge was over before the read")
+        first.join()
+        second.join()
+        charges = [s for s in seen if "charges" in s["path"]]
+        check(got["p1"][0] == 200 and got["p2"][1]["error"]["code"] == "already_paid", "two payments at once", got)
+        check(len(charges) == 1 and len(acted) == before + 3, "two payments at once: one charge, two mails", seen)
+
         # A redirect is a refusal, not followed: the secret goes nowhere else.
         o = order()
         script[:] = [(307, {"Location": base + "/elsewhere"}, "")]
@@ -196,4 +221,4 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
-print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, redirect, trace and replay ok")
+print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, two payments at once, redirect, trace and replay ok")

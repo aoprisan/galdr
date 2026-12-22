@@ -166,7 +166,7 @@ fn admin(args: []const []const u8) c_int {
     const described = describedApp(arena, &roc_host) orelse return 1;
     var store = openStore(arena) orelse return 1;
     defer store.close();
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals };
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals, .hold_lock = true };
     // Approving runs the op here, outside calls included, so it needs their secrets.
     if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !startServices(io, gpa, arena)) return 1;
     defer galdr.stopServices();
