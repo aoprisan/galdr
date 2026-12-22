@@ -151,3 +151,9 @@ galdr pins `29b6076` on bifrost's branch `claude/admiring-hypatia-txhtlx`:
 galdr pins `2af6880` on bifrost's branch `claude/admiring-hypatia-txhtlx`:
 `ServeOptions.metrics`, `/_agent/health` and 256 request threads. Once that branch is
 merged, check that the pinned commit is on main.
+
+## 17. Stopping with a job running
+
+galdr pins `cfb41d3`: a server that is told to stop during an outside call exits, the job runs
+after the restart, and a job that kills the server three times is given up. Nothing to do
+in galdr.
