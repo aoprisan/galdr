@@ -163,3 +163,9 @@ in galdr.
 galdr pins `3cbcee1`: `App.decideBeside` hands an approved call to the running server,
 `App.approvalFailure` tells why one failed, and `ServerLock` says whether a server runs
 (and keeps a second one out).
+
+## 19. After a crash or a power loss
+
+galdr pins `197ed11`: a plan's commit can be sent again with its key, a server starts beside a
+shell command after a crash, and calls wait for the disk (`ServeOptions.durable_writes`,
+here `GALDR_DURABLE_WRITES`).

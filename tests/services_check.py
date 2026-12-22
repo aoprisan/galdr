@@ -5,7 +5,7 @@ gate, traces, replay, and that secrets stay in the host. Standard library only.
 
 usage: services_check.py CHECKOUT_BINARY PORT TRANSPORT
 """
-import http.server, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import http.client, http.server, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 BIN, PORT, TRANSPORT = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 PAY_KEY, MAIL_KEY = "sk_secret_payments", "secret-mail-token"
@@ -67,6 +67,14 @@ def request(path, key=None, body=None):
 def call(op, key, body):
     status, text = request(f"/op/{op}", key, body)
     return status, json.loads(text)
+
+
+def cut_off(op, key, body):
+    """A call whose server is killed before it answers."""
+    try:
+        call(op, key, body)
+    except (OSError, http.client.HTTPException):
+        pass
 
 
 def check(ok, what, got=None):
@@ -259,6 +267,29 @@ with tempfile.TemporaryDirectory() as tmp:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
 
+    # Killed during a plan's commit: the commit sent again finishes the payment.
+    server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+    try:
+        o = order()
+        token = json.loads(request("/op/order.pay?mode=plan", "c1", {"order_id": o})[1])["plan"]["commit_token"]
+        script[:] = ["slow"]
+        cut = threading.Thread(target=lambda: cut_off("order.pay/commit", "c1", {"commit_token": token}))
+        cut.start()
+        while script:
+            time.sleep(0.01)
+        server.kill()
+        server.wait()
+        cut.join()
+        server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+        status, res = call("order.pay/commit", "c1", {"commit_token": token})
+        check(status == 200 and res["data"]["status"] == "paid" and status_of(o) == "paid", "a commit sent again after a kill", res)
+        check(call("order.pay/commit", "c1", {"commit_token": token})[1]["data"] == res["data"], "a commit sent a third time")
+        charges = [s["headers"]["Idempotency-Key"] for s in seen if "charges" in s["path"]]
+        check(len(charges) == 2 and len(set(charges)) == 1, "the commit after the kill sent another key", seen)
+    finally:
+        server.terminate()
+        server.wait(10)
+
     # Stopped during a slow charge: httpz finishes the call, std_io cuts it short. Either
     # way the server exits, and the same call after a restart leaves one charge.
     server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
@@ -283,4 +314,4 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
-print(f"services-check ({TRANSPORT}): secrets, approvals (outage, writes meanwhile, kill, no server), encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")
+print(f"services-check ({TRANSPORT}): secrets, approvals (outage, writes meanwhile, kill, no server), a commit cut off, encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")

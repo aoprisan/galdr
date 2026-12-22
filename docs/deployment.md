@@ -33,6 +33,7 @@ All of them are environment variables. A wrong value stops the start with a mess
 | `GALDR_CONTEXT_HEADERS`, `GALDR_CORS_ORIGINS`, `GALDR_MAX_BODY` | | [rest-bindings.md](rest-bindings.md) |
 | `GALDR_LIVE_*`, `GALDR_TRACE`, `GALDR_NOT_FOUND` | | [rest-bindings.md](rest-bindings.md), [feeds.md](feeds.md) |
 | `GALDR_RETRY_DAYS` | `30` | How long a finished call is remembered. |
+| `GALDR_DURABLE_WRITES` | `on` | `off` answers calls before their writes are on the disk: faster on a slow disk, but a power loss can undo the last ones. |
 | Service secrets, `GALDR_SERVICE_<NAME>_URL` | | [services.md](services.md) |
 
 Never set `AGENT_CONTRACT_AUTO_APPROVE` in production: it skips human approvals.
