@@ -10,11 +10,11 @@ first. The agent-contract Hurl suite is the acceptance test.
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
                    Effect.roc, Id.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
+                   sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
 examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
-                   sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
 examples/*/sim.json the scenario each example is simulated with
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
