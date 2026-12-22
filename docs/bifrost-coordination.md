@@ -144,4 +144,10 @@ A live call releases the lock while a service answers and holds claims on its ro
 
 galdr pins `29b6076` on bifrost's branch `claude/admiring-hypatia-txhtlx`:
 `ServeOptions.migrations` and `host.migrate`. galdr supplies each change as a call to
-`roc_migrate`. Once that branch is merged, check that the pinned commit is on main.
+`roc_migrate`. aoprisan/bifrost#31 put that commit on main.
+
+## 16. Metrics, health, threads
+
+galdr pins `2af6880` on bifrost's branch `claude/admiring-hypatia-txhtlx`:
+`ServeOptions.metrics`, `/_agent/health` and 256 request threads. Once that branch is
+merged, check that the pinned commit is on main.
