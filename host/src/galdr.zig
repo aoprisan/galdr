@@ -13,6 +13,9 @@ pub const sources = @import("sources.zig");
 
 /// The outside services ops reach through `Effect.external` (`outside.zig`).
 pub const externals = outside.externals;
+pub const startServices = outside.goLive;
+pub const standInServices = outside.standIn;
+pub const stopServices = outside.stop;
 
 /// The app's pure entrypoints. Each returns JSON allocated from `arena`.
 pub const Runtime = struct {
@@ -58,6 +61,8 @@ pub const OpInfo = struct {
     live: ?Live = null,
     /// Which calls keep a trace (`Op.trace`); null: `GALDR_TRACE`.
     trace: ?host.TraceMode = null,
+    /// The HTTP services the op may call (`Op.calls`).
+    services: []const outside.Http = &.{},
 
     pub const Live = struct { command: []const u8, connect: bool };
 
@@ -87,6 +92,8 @@ pub const App = struct {
     descriptors: []const host.Descriptor,
     /// The app's sources (`Source.define`), run by `sources.install`.
     sources: []const sources.Info = &.{},
+    /// Every HTTP service an op declares (`Op.calls`), once each.
+    services: []const outside.Http = &.{},
 };
 
 pub const DescribeError = error{ InvalidDescribe, TooManyOps, TooManySources, OutOfMemory };
@@ -192,6 +199,28 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         }
     }
 
+    var services: std.ArrayList(outside.Http) = .empty;
+    if (root.object.get("calls")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        var found: std.ArrayList([]const u8) = .empty;
+        try found.appendSlice(gpa, problems);
+        for (list.array.items) |cv| {
+            const name = try str(cv, "op");
+            const own = try outside.parse(gpa, name, field(cv, "services") orelse return error.InvalidDescribe, &found);
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.services = own;
+            };
+            next: for (own) |s| {
+                for (services.items) |known| if (std.mem.eql(u8, known.name, s.name)) {
+                    if (!outside.same(known, s)) try found.append(gpa, try std.fmt.allocPrint(gpa, "{s}: service {s} differs from another op's; declare it once and list it on both (rule service-one-meaning)", .{ name, s.name }));
+                    continue :next;
+                };
+                try services.append(gpa, s);
+            }
+        }
+        problems = found.items;
+    }
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -211,7 +240,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         try public.append(gpa, desc);
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items };
 }
 
 /// Parse the `http` list of `roc_describe` (`Op.http`) into the ops' bindings, and
@@ -381,6 +410,7 @@ var route_table: [max_ops + 1]host.Route = undefined;
 pub fn install(app: App, runtime: Runtime) []const host.Route {
     g_ops = app.ops;
     g_runtime = runtime;
+    outside.install(app.services);
     for (app.ops, 0..) |op, i| route_table[i] = .{
         .name = op.name,
         .call = trampolines[i],
@@ -473,19 +503,31 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
         .outcome => |o| return o,
     };
 
-    // 4. outside calls: two-phase decide (docs/DECISIONS.md). The first decision names
-    // the calls; the host makes them through the Tx (a plan gets each service's planned
-    // response, a replay the recorded one) and decides again with the responses in
-    // `loaded.external`, keyed by service name with `.` as `_`. The second decision is
-    // the one that counts, and it must name the same calls.
-    const calls = try externalEffects(arena, decided.effects);
-    if (calls.len > 0) {
-        var ew: std.Io.Writer.Allocating = .init(arena);
-        ew.writer.writeAll(",\"external\":{") catch return error.OutOfMemory;
-        for (calls, 0..) |call, i| {
-            for (calls[0..i]) |prev| if (std.mem.eql(u8, prev.service, call.service)) {
-                var p = internal("an op calls each outside service at most once", false);
-                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned two external effects for {s}; make one call", .{ op.name, call.service });
+    // 4. outside calls: decide in rounds (docs/DECISIONS.md). A decision names calls; the
+    // host makes them through the Tx (a plan gets each service's planned response, a
+    // replay the recorded one) and decides again with the responses in
+    // `loaded.external`, keyed by label or by service name with `.` as `_`. That decision
+    // repeats the calls already made and may add more (a receipt once the charge went
+    // through). The one that adds none counts.
+    var calls = try externalEffects(arena, decided.effects);
+    var made: usize = 0;
+    var ew: std.Io.Writer.Allocating = .init(arena);
+    ew.writer.writeAll(",\"external\":{") catch return error.OutOfMemory;
+    while (made < calls.len) {
+        if (calls.len > max_calls) {
+            var p = internal("too many outside calls", false);
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned {d} outside calls; the limit is {d}", .{ op.name, calls.len, max_calls });
+            return .{ .err = p };
+        }
+        for (calls[made..], made..) |call, i| {
+            if (!outside.validKey(call.key)) {
+                var p = internal("an outside call's label is not a record field name", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" labelled a call to {s} \"{s}\"; use lowercase letters, digits and _", .{ op.name, call.service, call.key });
+                return .{ .err = p };
+            }
+            for (calls[0..i]) |prev| if (std.mem.eql(u8, prev.key, call.key)) {
+                var p = internal("two outside calls share a name in loaded.external", false);
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned two calls read as loaded.external.{s}; label them with Effect.external_as", .{ op.name, call.key });
                 return .{ .err = p };
             };
             if (call.builtin) {
@@ -498,15 +540,15 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 writeJsonStr(&ew.writer, token) catch return error.OutOfMemory;
                 continue;
             }
-            const service = outside.find(call.service) orelse {
+            const planned = outside.plannedFor(op.services, call.service) orelse {
                 var p = internal("unknown outside service", false);
-                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" called {s}, which the host does not provide", .{ op.name, call.service });
+                p.detail = try std.fmt.allocPrint(arena, "\"{s}\" called {s}, which it does not list; declare it with Service.http and add it to Op.calls", .{ op.name, call.service });
                 return .{ .err = p };
             };
             const outcome = if (call.money)
-                c.tx.money(call.service, call.request, service.planned)
+                c.tx.money(call.service, call.request, planned)
             else
-                c.tx.external(call.service, call.request, service.planned);
+                c.tx.external(call.service, call.request, planned);
             const response = outcome catch |err| switch (err) {
                 error.ExternalFailed => {
                     var p = internal("External call failed", true);
@@ -517,25 +559,24 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 else => return error.StoreFailed,
             };
             if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
-            const key = try arena.dupe(u8, call.service);
-            std.mem.replaceScalar(u8, key, '.', '_');
-            writeJsonStr(&ew.writer, key) catch return error.OutOfMemory;
+            writeJsonStr(&ew.writer, call.key) catch return error.OutOfMemory;
             ew.writer.print(":{s}", .{response}) catch return error.OutOfMemory;
         }
-        ew.writer.writeByte('}') catch return error.OutOfMemory;
-        decided = switch (try decideOnce(op, c, input, try std.fmt.allocPrint(arena, "{s}{s}}}", .{ base, ew.written() }))) {
+        made = calls.len;
+        decided = switch (try decideOnce(op, c, input, try std.fmt.allocPrint(arena, "{s}{s}}}}}", .{ base, ew.written() }))) {
             .decision => |d| d,
             .outcome => |o| return o,
         };
         const again = try externalEffects(arena, decided.effects);
-        const same = again.len == calls.len and for (again, calls) |a, b| {
-            if (a.money != b.money or a.builtin != b.builtin or !std.mem.eql(u8, a.service, b.service) or !std.mem.eql(u8, a.request, b.request)) break false;
+        const same = again.len >= made and for (again[0..@min(made, again.len)], calls[0..@min(made, again.len)]) |a, b| {
+            if (a.money != b.money or a.builtin != b.builtin or !std.mem.eql(u8, a.service, b.service) or !std.mem.eql(u8, a.key, b.key) or !std.mem.eql(u8, a.request, b.request)) break false;
         } else true;
         if (!same) {
-            var p = internal("the second decide changed the outside calls", false);
-            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned different external effects once it had the responses; return the same calls in both phases", .{op.name});
+            var p = internal("a later decide changed the outside calls", false);
+            p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned different external effects once it had the responses; repeat the calls already made, in order, and add new ones after them", .{op.name});
             return .{ .err = p };
         }
+        calls = again;
     }
     const output = decided.output;
     const effects = decided.effects;
@@ -706,13 +747,13 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
             p.detail = try std.fmt.allocPrint(arena, "\"{s}\" returned a {s} effect but declares effects {f}; add {s} to its effects", .{ op.name, @tagName(class), fmtClasses(op.classes), @tagName(class) });
             return .{ .outcome = .{ .err = p } };
         }
-        if (class == .external and (strField(e, "service") == null or field(e, "request") == null))
+        if ((class == .external or (class == .money and field(e, "service") != null)) and (strField(e, "service") == null or field(e, "request") == null))
             return .{ .outcome = .{ .err = internal("external effect without service or request", false) } };
         if (std.mem.eql(u8, kind, "notify") and (strField(e, "to") == null or field(e, "message") == null))
             return .{ .outcome = .{ .err = internal("notify effect without to or message", false) } };
         if ((std.mem.eql(u8, kind, "revoke") or std.mem.eql(u8, kind, "credential")) and strField(e, "subject") == null)
             return .{ .outcome = .{ .err = internal("credential effect without subject", false) } };
-        if (class == .money) {
+        if (class == .money and field(e, "service") == null) {
             const amount = field(e, "amount_cents");
             if (amount == null or amount.? != .integer or amount.?.integer <= 0 or strField(e, "currency") == null or strField(e, "to") == null)
                 return .{ .outcome = .{ .err = internal("money effect needs a positive amount_cents, a currency and to", false) } };
@@ -723,7 +764,8 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
 
 /// `builtin`: a credential for `subject` from the host (`Effect.issue_credential`),
 /// answered in `loaded.external.credential_issue` with the token.
-const ExternalCall = struct { service: []const u8, request: []const u8, money: bool, builtin: bool = false, subject: []const u8 = "" };
+/// `key`: the call's member of `loaded.external`.
+const ExternalCall = struct { service: []const u8, key: []const u8, request: []const u8, money: bool, builtin: bool = false, subject: []const u8 = "" };
 
 /// The outside calls of a decision, in order, with each request as JSON text: each
 /// `external` effect, and each `money` effect as a call to `outside.money_service` with
@@ -732,18 +774,24 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
     var out: std.ArrayList(ExternalCall) = .empty;
     for (effects.array.items) |e| {
         const kind = strField(e, "kind").?;
-        if (std.mem.eql(u8, kind, "external")) {
+        // `Effect.money_through` is a `money` effect that names its service.
+        if (std.mem.eql(u8, kind, "external") or (std.mem.eql(u8, kind, "money") and field(e, "service") != null)) {
+            const service = strField(e, "service").?;
+            const key = try arena.dupe(u8, strField(e, "as") orelse service);
+            if (field(e, "as") == null) std.mem.replaceScalar(u8, key, '.', '_');
             try out.append(arena, .{
-                .service = strField(e, "service").?,
+                .service = service,
+                .key = key,
                 .request = try std.json.Stringify.valueAlloc(arena, field(e, "request").?, .{}),
-                .money = false,
+                .money = std.mem.eql(u8, kind, "money"),
             });
         } else if (std.mem.eql(u8, kind, "credential")) {
             const subject = strField(e, "subject").?;
-            try out.append(arena, .{ .service = "credential.issue", .request = subject, .money = false, .builtin = true, .subject = subject });
+            try out.append(arena, .{ .service = "credential.issue", .key = "credential_issue", .request = subject, .money = false, .builtin = true, .subject = subject });
         } else if (std.mem.eql(u8, kind, "money")) {
             try out.append(arena, .{
                 .service = outside.money_service,
+                .key = "payments_transfer",
                 .request = try std.fmt.allocPrint(arena, "{{\"amount_cents\":{d},\"currency\":{f},\"to\":{f}}}", .{
                     field(e, "amount_cents").?.integer,
                     std.json.fmt(strField(e, "currency").?, .{}),
@@ -755,6 +803,9 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
     }
     return out.items;
 }
+
+/// Outside calls one op call may make.
+const max_calls = 16;
 
 /// Rows a `find` query scans. Bounded so one call cannot read a whole large table.
 const find_limit = 10_000;
@@ -1207,7 +1258,7 @@ test "external: two-phase decide; plans call nothing; retries answer the same id
 
     const fickle = try h.post("/op/t.fickle", "", "k3", "{}");
     try testing.expectEqual(@as(u16, 500), fickle.status);
-    try testing.expectEqualStrings("the second decide changed the outside calls", strField(field(fickle.v, "error").?, "title").?);
+    try testing.expectEqualStrings("a later decide changed the outside calls", strField(field(fickle.v, "error").?, "title").?);
 }
 
 test "money: a Money effect moves money through payments.transfer behind the gate" {

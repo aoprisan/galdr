@@ -167,6 +167,9 @@ fn admin(args: []const []const u8) c_int {
     var store = openStore(arena) orelse return 1;
     defer store.close();
     const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals };
+    // Approving runs the op here, outside calls included, so it needs their secrets.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !startServices(io, gpa, arena)) return 1;
+    defer galdr.stopServices();
     const out = std.Io.File.stdout();
     const usage =
         \\usage: approvals [list [--all] | approve ID [REASON] | reject ID [REASON]]
@@ -315,7 +318,10 @@ fn serve() c_int {
         break;
     };
     if (options.auto_approve) std.log.warn("galdr: AGENT_CONTRACT_AUTO_APPROVE is set: money and irreversible calls run without a human approval", .{});
-    serveApp(io, gpa, arena, described, &store, options, budget) catch |err| {
+    for (described.ops) |op| if (op.services.len == 0 and (op.classes.contains(.external) or op.classes.contains(.money))) {
+        std.log.warn("galdr: {s} lists no services (Op.calls): its outside calls reach the host's fakes, which send and move nothing", .{op.name});
+    };
+    serveApp(io, gpa, arena, described, &store, options, budget, .live) catch |err| {
         std.log.err("galdr: server stopped: {s}", .{@errorName(err)});
         return 1;
     };
@@ -324,7 +330,7 @@ fn serve() c_int {
 
 /// Serve the described app on `io` and `store` until it is shut down: what `serve` and
 /// `sim` share. `arena` lives as long as the server.
-fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, described: galdr.App, store: *bifrost_host.Store, base: bifrost_host.ServeOptions, budget: ?bifrost_host.CostBudget) !void {
+fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, described: galdr.App, store: *bifrost_host.Store, base: bifrost_host.ServeOptions, budget: ?bifrost_host.CostBudget, services: enum { live, stand_in }) !void {
     var options = base;
     // Sources: their tasks and the tables they keep in memory. Tasks and the server stop
     // on `options.shutdown` (SIGINT / SIGTERM in `serve`; the process exits 0).
@@ -340,7 +346,20 @@ fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, descri
         .externals = galdr.externals,
         .docs = try discovery.build(arena, described, options.info),
     };
+    switch (services) {
+        .live => if (!startServices(io, gpa, arena)) return error.ServicesNotConfigured,
+        .stand_in => galdr.standInServices(),
+    }
+    defer galdr.stopServices();
     return bifrost_host.serve(io, gpa, &app, options);
+}
+
+/// Allow the declared services' HTTP calls (after `galdr.install`); logs what their
+/// environment lacks and answers false.
+fn startServices(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator) bool {
+    const bad = galdr.startServices(io, gpa, arena, getenv) catch return false;
+    for (bad) |b| std.log.err("galdr: {s}", .{b});
+    return bad.len == 0;
 }
 
 /// The app under simulation, described once: Roc is pure, so every server start sees it.
@@ -353,7 +372,7 @@ fn simServer(init: std.process.Init, store: *bifrost_host.Store) anyerror!void {
         .transport = .std_io,
         .auto_approve = true,
         .info = .{ .name = "galdr app", .version = "0.1.0" },
-    }, null);
+    }, null, .stand_in);
 }
 
 fn simKeyed(op: []const u8) bool {

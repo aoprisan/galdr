@@ -5,6 +5,7 @@ vendor/
 /refunds
 /accounts
 /quotes
+/checkout
 host/.zig-cache/
 host/zig-out/
 *.sqlite

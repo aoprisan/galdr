@@ -3,6 +3,7 @@ import Codec
 import Query
 import Effect
 import Check
+import Service
 
 ## An operation: the one declaration every agent-facing artifact is generated from.
 ##
@@ -20,6 +21,8 @@ Op := {
 	live : { command : Str, connect : Bool },
 	read_only : Bool,
 	trace : Str,
+	calls : List(Service),
+	calls_out : Bool,
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -94,6 +97,8 @@ Op := {
 			live: { command: "", connect: Bool.False },
 			read_only: !writes,
 			trace: "",
+			calls: [],
+			calls_out: effects.any(|e| e == "external" or e == "money"),
 			load: |input_json|
 				match Codec.parse(input_json) {
 					Ok(input) =>
@@ -269,6 +274,25 @@ Op := {
 			Err(None)
 		else
 			Ok(JsonText.object([("op", JsonText.str(op.name)), ("mode", JsonText.str(op.trace))]))
+
+	## The outside services the op may call (`Service.http`, docs/services.md):
+	## `Op.calls(op, [mail])`. `decide` then returns `Effect.external("mail.send", ...)`
+	## (class `External`) or `Effect.money_through` (class `Money`); the host refuses a
+	## call to a service that is not listed. Not part of the descriptor.
+	calls : Op, List(Service) -> Op
+	calls = |op, services| {
+		..op,
+		calls: services,
+		problems: if op.calls_out op.problems else op.problems.append("${op.name}: Op.calls needs an External or Money effect (rule service-effects)"),
+	}
+
+	## The op's services as JSON for the host, or `None` when it declares none.
+	calls_json : Op -> Try(Str, [None])
+	calls_json = |op|
+		if op.calls.is_empty()
+			Err(None)
+		else
+			Ok(JsonText.object([("op", JsonText.str(op.name)), ("services", JsonText.array(op.calls.map(Service.to_json)))]))
 
 	## Whether the op runs on the live channel only (`live_command`, `live_connect`).
 	is_live : Op -> Bool
@@ -500,3 +524,9 @@ expect Op.check([Op.live_connect(test_op("a.b", [Read], None, [])), Op.live_conn
 expect Op.check([Op.live_command(test_op("a.b", [Read], None, []), "x"), Op.live_command(test_op("a.c", [Read], None, []), "x")]) == ["live command x: named by more than one op", "live command x: named by more than one op"]
 expect Op.trace_json(Op.trace(test_op("quote.get", [Read], None, []), Errors)) == Ok("{\"op\":\"quote.get\",\"mode\":\"errors\"}")
 expect Op.trace_json(test_op("quote.get", [Read], None, [])) == Err(None)
+expect Op.calls_json(test_op("thing.get", [Read], None, [])) == Err(None)
+expect Op.check([Op.calls(test_op("thing.get", [Read], None, []), [Service.http("a.b", Get, "https://a.example/", {})])]) == ["thing.get: Op.calls needs an External or Money effect (rule service-effects)"]
+expect {
+	op = Op.calls(test_op("thing.make", [External], KeyRequired, []), [Service.http("a.b", Get, "https://a.example/", {})])
+	Op.check([op]) == [] and (Op.calls_json(op) ?? "").starts_with("{\"op\":\"thing.make\",\"services\":[{\"name\":\"a.b\",")
+}

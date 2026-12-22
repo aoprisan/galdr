@@ -9,8 +9,9 @@ Effect := [
 	Insert({ table : Str, id : Str, fields : Str }),
 	Update({ table : Str, id : Str, fields : Str }),
 	Delete({ table : Str, id : Str }),
-	External({ service : Str, request : Str }),
+	External({ service : Str, request : Str, label : Str }),
 	Money({ amount_cents : U64, currency : Str, to : Str }),
+	MoneyThrough({ service : Str, request : Str, label : Str }),
 	Notify({ to : Str, message : Str }),
 	Credential({ subject : Str }),
 	Revoke({ subject : Str }),
@@ -32,10 +33,22 @@ Effect := [
 	delete : Str, Str -> Effect
 	delete = |table, id| Delete({ table, id })
 
-	## Call an external service. `request` is any value; it is sent as its JSON encoding.
-	external = |service, request| External({ service, request: Json.to_str(request) })
+	## Call an outside service the op lists in `Op.calls`. `request` is any record, sent
+	## as its JSON encoding. `decide` runs again with the answer in `loaded.external`,
+	## under the service's name with `.` as `_` (docs/services.md).
+	external = |service, request| External({ service, request: Json.to_str(request), label: "" })
 
-	## Move money. Always needs a human approval.
+	## `external` with the answer under `loaded.external.<label>`, so that one op can call
+	## a service more than once. `label` is a record field name, e.g. `receipt`.
+	external_as = |label, service, request| External({ service, request: Json.to_str(request), label })
+
+	## Move money by calling a payment service the op lists in `Op.calls`, with that
+	## service's own request. Like `external`, but always needs a human approval, and
+	## plans and traces show it as `money`. Class `Money`.
+	money_through = |service, request| MoneyThrough({ service, request: Json.to_str(request), label: "" })
+
+	## Move money through the host's `payments.transfer`: a fake that moves nothing,
+	## unless the op lists a service of that name. Always needs a human approval.
 	money : U64, Str, Str -> Effect
 	money = |amount_cents, currency, to| Money({ amount_cents, currency, to })
 
@@ -102,6 +115,7 @@ Effect := [
 			Delete(_) => "delete"
 			External(_) => "external"
 			Money(_) => "money"
+			MoneyThrough(_) => "money"
 			Notify(_) => "notify"
 			Credential(_) => "credential"
 			Revoke(_) => "revoke"
@@ -138,6 +152,7 @@ Effect := [
 			Delete(_) => Write
 			External(_) => External
 			Money(_) => Money
+			MoneyThrough(_) => Money
 			Notify(_) => Write
 			Credential(_) => Write
 			Revoke(_) => Write
@@ -160,8 +175,8 @@ Effect := [
 				JsonText.object([("kind", JsonText.str("update")), ("table", JsonText.str(table)), ("id", JsonText.str(id)), ("fields", fields)])
 			Delete({ table, id }) =>
 				JsonText.object([("kind", JsonText.str("delete")), ("table", JsonText.str(table)), ("id", JsonText.str(id))])
-			External({ service, request }) =>
-				JsonText.object([("kind", JsonText.str("external")), ("service", JsonText.str(service)), ("request", request)])
+			External({ service, request, label }) => call_json("external", service, request, label)
+			MoneyThrough({ service, request, label }) => call_json("money", service, request, label)
 			Money({ amount_cents, currency, to }) =>
 				JsonText.object([("kind", JsonText.str("money")), ("amount_cents", amount_cents.to_str()), ("currency", JsonText.str(currency)), ("to", JsonText.str(to))])
 			Notify({ to, message }) =>
@@ -187,6 +202,16 @@ Effect := [
 		}
 }
 
+call_json : Str, Str, Str, Str -> Str
+call_json = |kind, service, request, label| {
+	base = [("kind", JsonText.str(kind)), ("service", JsonText.str(service)), ("request", request)]
+	JsonText.object(if label.is_empty() base else base.append(("as", JsonText.str(label))))
+}
+
+expect Effect.to_json(Effect.external("mail.send", { a: 1.U64 })) == "{\"kind\":\"external\",\"service\":\"mail.send\",\"request\":{\"a\":1}}"
+expect Effect.to_json(Effect.external_as("receipt", "mail.send", { a: 1.U64 })) == "{\"kind\":\"external\",\"service\":\"mail.send\",\"request\":{\"a\":1},\"as\":\"receipt\"}"
+expect Effect.to_json(Effect.money_through("pay.refund", { a: 1.U64 })) == "{\"kind\":\"money\",\"service\":\"pay.refund\",\"request\":{\"a\":1}}"
+expect Effect.class(Effect.money_through("pay.refund", {})) == Money
 expect Effect.to_json(Effect.insert("invoice", "inv_1", { total_cents: 5.U64 })) == "{\"kind\":\"insert\",\"table\":\"invoice\",\"id\":\"inv_1\",\"fields\":{\"total_cents\":5}}"
 expect Effect.to_json(Effect.delete("invoice", "inv_1")) == "{\"kind\":\"delete\",\"table\":\"invoice\",\"id\":\"inv_1\"}"
 expect Effect.to_json(Effect.update("invoice", "inv_1", { status: "issued" })) == "{\"kind\":\"update\",\"table\":\"invoice\",\"id\":\"inv_1\",\"fields\":{\"status\":\"issued\"}}"

@@ -1,0 +1,130 @@
+import JsonText
+
+## An outside HTTP service an app's ops may call (docs/services.md). Declare it once,
+## list it on the ops that use it with `Op.calls`, and call it with `Effect.external`
+## or `Effect.money_through`:
+##
+## ```roc
+## mail = Service.bearer(Service.http("mail.send", Post, "https://mail.example/v1/send", { id: "planned" }), "MAIL_TOKEN")
+## ```
+##
+## The host makes the call, never Roc: there are no hosted effects. `decide` names the
+## call and is run again with the answer in `loaded.external.mail_send`, a
+## `Try(body, { status : U16, body : Str })`: `Ok` with the JSON body of a 2xx, `Err`
+## when the service refused (any other status, e.g. a declined card). No answer, a
+## timeout, or a 408, 425, 429 or 5xx never reaches `decide`: the call fails with a
+## retryable 500 and nothing is applied.
+Service := {
+	name : Str,
+	method : Str,
+	url : Str,
+	planned : Str,
+	headers : List(Str),
+	form : Bool,
+	key_header : Str,
+	timeout_ms : U64,
+}.{
+	## A JSON over HTTP service.
+	##
+	## - `name`: dotted lowercase; `mail.send` is read as `loaded.external.mail_send`.
+	## - `url`: absolute. Each `{field}` in it is filled from that top-level member of
+	##   the request, percent-encoded. The request's other members are the JSON body
+	##   (POST, PUT, PATCH) or the query string (GET, DELETE).
+	##   `GALDR_SERVICE_MAIL_SEND_URL` overrides it, for staging and tests.
+	## - `planned`: the body a plan (and `<app> sim`) gets instead of calling: any
+	##   record shaped like a real answer.
+	http = |service_name, method, url, planned| {
+		name: service_name,
+		method: match method {
+			Get => "GET"
+			Post => "POST"
+			Put => "PUT"
+			Patch => "PATCH"
+			Delete => "DELETE"
+		},
+		url,
+		planned: Json.to_str(planned),
+		headers: [],
+		form: Bool.False,
+		key_header: "Idempotency-Key",
+		timeout_ms: 10000,
+	}
+
+	## Send `Authorization: Bearer <secret>`. `variable` names the environment variable
+	## that holds the secret: the host reads it when it starts and refuses to serve
+	## without it. Secrets never reach Roc, traces or logs.
+	bearer : Service, Str -> Service
+	bearer = |s, variable| with_header(s, "Authorization", "bearer", variable, "")
+
+	## Send HTTP Basic credentials; both arguments name environment variables.
+	basic : Service, Str, Str -> Service
+	basic = |s, user_variable, password_variable| with_header(s, "Authorization", "basic", user_variable, password_variable)
+
+	## Send header `header_name` with the secret in environment variable `variable`.
+	secret_header : Service, Str, Str -> Service
+	secret_header = |s, header_name, variable| with_header(s, header_name, "env", variable, "")
+
+	## Send a fixed header, e.g. an API version. Not for secrets.
+	header : Service, Str, Str -> Service
+	header = |s, header_name, value| with_header(s, header_name, "text", value, "")
+
+	## Send the body as `application/x-www-form-urlencoded` instead of JSON. The
+	## request's members must be strings, numbers or booleans.
+	form : Service -> Service
+	form = |s| { ..s, form: Bool.True }
+
+	## The header that carries the call's idempotency key, `Idempotency-Key` by default.
+	## The key is the same for every retry of a call, so a service that honours it acts
+	## once. One that does not may act twice when a call is retried.
+	key_header : Service, Str -> Service
+	key_header = |s, header_name| { ..s, key_header: header_name }
+
+	## How long the call may take, 10000 ms by default, 60000 at most. The store is
+	## locked meanwhile, so other calls wait.
+	timeout_ms : Service, U64 -> Service
+	timeout_ms = |s, ms| { ..s, timeout_ms: ms }
+
+	name : Service -> Str
+	name = |s| s.name
+
+	## The service as the host reads it.
+	to_json : Service -> Str
+	to_json = |s|
+		JsonText.object(
+			[
+				("name", JsonText.str(s.name)),
+				("method", JsonText.str(s.method)),
+				("url", JsonText.str(s.url)),
+				("planned", s.planned),
+				("headers", JsonText.array(s.headers)),
+				("form", if s.form "true" else "false"),
+				("key_header", JsonText.str(s.key_header)),
+				("timeout_ms", s.timeout_ms.to_str()),
+			],
+		)
+}
+
+with_header : Service, Str, Str, Str, Str -> Service
+with_header = |s, header_name, kind, value, password|
+	{
+		..s,
+		headers: s.headers.append(
+			JsonText.object(
+				[
+					("name", JsonText.str(header_name)),
+					("kind", JsonText.str(kind)),
+					("value", JsonText.str(value)),
+					("password", JsonText.str(password)),
+				],
+			),
+		),
+	}
+
+# Tests
+
+test_mail = Service.http("mail.send", Post, "https://mail.example/send", { id: "planned" })
+
+expect Service.to_json(test_mail) == "{\"name\":\"mail.send\",\"method\":\"POST\",\"url\":\"https://mail.example/send\",\"planned\":{\"id\":\"planned\"},\"headers\":[],\"form\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":10000}"
+expect Service.to_json(Service.bearer(test_mail, "MAIL_TOKEN")).contains("\"headers\":[{\"name\":\"Authorization\",\"kind\":\"bearer\",\"value\":\"MAIL_TOKEN\",\"password\":\"\"}]")
+expect Service.to_json(Service.basic(test_mail, "USER", "PASS")).contains("\"kind\":\"basic\",\"value\":\"USER\",\"password\":\"PASS\"")
+expect Service.to_json(Service.form(Service.timeout_ms(test_mail, 500))).contains("\"form\":true,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":500")
