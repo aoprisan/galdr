@@ -1458,7 +1458,11 @@ test "plan applies nothing; commit applies it once; stale plans are refused" {
     try testing.expectEqual(@as(u16, 200), commit.status);
     try testing.expectEqualStrings("x", strField(field(commit.v, "data").?, "id").?);
     try testing.expect(try h.store.version("t", "x") > 0);
-    try testing.expectEqual(@as(u16, 410), (try h.post("/op/t.put/commit", "", "k1", body)).status);
+    // Sent again with its key: the stored answer. With another key the token is used up.
+    const again = try h.post("/op/t.put/commit", "", "k1", body);
+    try testing.expectEqual(@as(u16, 200), again.status);
+    try testing.expect(again.replayed);
+    try testing.expectEqual(@as(u16, 410), (try h.post("/op/t.put/commit", "", "k2", body)).status);
 
     // A plan for y goes stale when y is created before the commit.
     const plan_y = try h.post("/op/t.put", "mode=plan", "k2", "{\"id\":\"y\",\"name\":\"b\"}");

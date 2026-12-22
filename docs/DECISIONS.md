@@ -2,6 +2,9 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: Calls are answered once their writes are on the disk (bifrost pinned at
+  `197ed11`; `GALDR_DURABLE_WRITES=off` for a slow disk). A plan's commit cut off by a crash
+  can be sent again with its key: it answered 410, though the charge may have happened.
 - 2026-12-22: `approvals approve` leaves the call to the running server (bifrost pinned at
   `3cbcee1`, whose decisions give the reasons). The command needs the services' secrets only
   when no server runs. A call that failed for a passing reason can be approved again.

@@ -380,6 +380,11 @@ fn serve() c_int {
             std.log.err("galdr: GALDR_RETRY_DAYS must be a number of days from 0 (forever) to {d}, got \"{s}\"", .{ max_retry_days, getenv("GALDR_RETRY_DAYS").? });
             return 2;
         },
+        // GALDR_DURABLE_WRITES=off: answer calls before their writes are on the disk.
+        .durable_writes = if (getenv("GALDR_DURABLE_WRITES")) |text| (std.meta.stringToEnum(enum { on, off }, text) orelse {
+            std.log.err("galdr: GALDR_DURABLE_WRITES must be on or off, got \"{s}\"", .{text});
+            return 2;
+        }) == .on else true,
         // GALDR_CONTEXT_HEADERS: request headers ops with `Op.context` see.
         .context_headers = if (getenv("GALDR_CONTEXT_HEADERS")) |text| splitList(arena, text) catch return 1 else &.{},
         // GALDR_TRUSTED_PROXIES: addresses whose X-Forwarded-For is believed.
