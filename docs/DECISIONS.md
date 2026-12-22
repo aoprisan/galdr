@@ -2,6 +2,9 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: bifrost pinned at `cfb41d3`, which exits when told to stop while a job waits for a
+  service (it did not), and gives up a job during which the server died three times.
+  `just services-check` now stops the server during a charge.
 - 2026-12-22: Operating a server (`docs/deployment.md`, `just operate-check`; bifrost pinned
   at `2af6880`). `GALDR_ADDRESS`, because the host only listened on 127.0.0.1 and so could
   not serve from a container; `GALDR_PUBLIC_URL`; `GALDR_CALLER`, because behind a proxy

@@ -221,4 +221,29 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
-print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, two payments at once, redirect, trace and replay ok")
+
+    # Stopped during a slow charge: httpz finishes the call, std_io cuts it short. Either
+    # way the server exits, and the same call after a restart leaves one charge.
+    server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+    try:
+        o = order()
+        before = len(acted)
+        script[:] = ["slow"]
+        first = threading.Thread(target=pay, args=("q1",))
+        first.start()
+        while script:
+            time.sleep(0.01)
+        t = time.time()
+        server.terminate()
+        check(server.wait(10) == 0 and time.time() - t < 3, f"stopping took {time.time() - t:.1f} s")
+        first.join()
+        status, res = got["q1"]
+        check(status == 200 if TRANSPORT == "httpz" else res["error"]["code"] == "shutting_down" and res["error"]["retryable"], "a call during the stop", res)
+        server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+        check(call("order.pay", "q1", {"order_id": o})[0] == 200 and status_of(o) == "paid", "retry after the restart")
+        charges = {s["headers"]["Idempotency-Key"] for s in seen if "charges" in s["path"]}
+        check(len(charges) == 1 and len(acted) == before + 3, "one charge across the restart", seen)
+    finally:
+        server.terminate()
+        check(server.wait(10) == 0, "exit status")
+print(f"services-check ({TRANSPORT}): secrets, approval, encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")
