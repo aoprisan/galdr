@@ -44,7 +44,7 @@ Three repositories make one web framework:
 
 `just stack` tests the three checkouts against each other.
 
-galdr implements [agent-contract](https://github.com/aoprisan/agents-web-framework) v0.2. Its host
+galdr implements [agent-contract](https://github.com/aoprisan/agents-web-framework) v0.3.0. Its host
 reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).
 
 ## Status
