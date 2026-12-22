@@ -29,11 +29,13 @@ bifrost's CI is green on a clean network with the pinned hash, so the mismatch s
 galdr's sandbox comes from its proxy. Nothing to change. The sandbox workaround is in
 `docs/toolchain.md`.
 
-## 4. Windows (not asked of bifrost yet)
+## 4. Windows: done, as `x64mingw`
+
+bifrost builds and is tested for `x86_64-windows-gnu`, and galdr's Windows target is
+`x64mingw`. What follows is why there is no `x64win`.
 
 galdr dropped its `x64win` target: SQLite's C source needs libc headers that Zig does
-not ship for the msvc ABI that the Roc template links with. Options for later are a
-`windows-gnu` host, or prebuilt SQLite objects for msvc.
+not ship for the msvc ABI that the Roc template links with.
 
 ## 5. Contract alignment for M5: in aoprisan/bifrost#2
 
@@ -84,7 +86,7 @@ everything section 7 listed as unused:
   `Tx.external` is called between the two decides (`docs/DECISIONS.md`). Plan mode,
   trace replay and commit-reruns-live are bifrost's and needed nothing from galdr.
 
-Nothing open for bifrost. Section 4 (Windows) still stands.
+Nothing open for bifrost. 
 
 ## 9. v0.5.0: `Tx.money`
 

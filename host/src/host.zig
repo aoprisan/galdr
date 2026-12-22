@@ -21,7 +21,11 @@ const abi = @import("roc_platform_abi.zig");
 const bifrost_host = @import("bifrost_host");
 const galdr = @import("galdr.zig");
 const discovery = @import("discovery.zig");
-const norn = @import("norn");
+/// norn simulates POSIX hosts, so there is no `sim` on Windows.
+const can_simulate = builtin.os.tag != .windows;
+const norn = if (can_simulate) @import("norn") else struct {
+    const logFn = std.log.defaultLog;
+};
 const simulator = @import("sim.zig");
 
 pub const std_options: std.Options = .{
@@ -474,6 +478,13 @@ fn simKeyed(op: []const u8) bool {
 /// `sim <scenario.json>... [--seeds N] [--seed 0x...] [--faults swarm|none] [--no-kill]
 /// [--new-keys] [--trace FILE]`. Prints one line per scenario; exits 1 on a failure.
 fn simulate(args: []const []const u8) c_int {
+    if (comptime !can_simulate) {
+        std.log.err("sim does not run on Windows; run it on Linux or macOS (docs/simulation.md)", .{});
+        return 1;
+    } else return simulateHere(args);
+}
+
+fn simulateHere(args: []const []const u8) c_int {
     const gpa = std.heap.smp_allocator;
     var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
     var roc_host: abi.RocHost = undefined;

@@ -2,10 +2,10 @@
 ## inputs, the archive `roc bundle` reports, and the inventory the SBOM reads.
 Bundle := [].{
 
-	## The targets the platform bundle carries, in bundle order. galdr leaves
-	## out x64win: host/build.zig cannot build SQLite for it (docs/DECISIONS.md).
+	## The targets the platform bundle carries, in bundle order. Windows is
+	## x64mingw, not x64win: Zig has no libc headers for SQLite there (docs/DECISIONS.md).
 	bundle_targets : List(Str)
-	bundle_targets = ["x64mac", "arm64mac", "x64musl", "x64v1musl", "arm64musl", "arm64v1musl"]
+	bundle_targets = ["x64mac", "arm64mac", "x64musl", "x64v1musl", "arm64musl", "arm64v1musl", "x64mingw"]
 
 	## The linker-input target a bundle target takes its files from: the
 	## baseline musl targets share their musl inputs.
@@ -19,7 +19,7 @@ Bundle := [].{
 
 	## The host library `zig build` writes for a target.
 	host_library : Str -> Str
-	host_library = |target| if (target.ends_with("win")) "host.lib" else "libhost.a"
+	host_library = |target| if (target == "x64mingw") "host.lib" else "libhost.a"
 
 	## The parts of `link-inputs.lock.json` a bundle and its SBOM name.
 	Lock : { repository : Str, release : Str, asset : Str, sha256 : Str, size : U64, source_commit : Str, input_fingerprint : Str }
@@ -128,8 +128,8 @@ expect Bundle.resolve("/r/.zig-cache/platform-bundle-x", "../../Abc.tar.zst") ==
 expect Bundle.resolve("/r/s", "/out/Abc.tar.zst") == "/out/Abc.tar.zst"
 expect Bundle.parent("/r/Abc.tar.zst") == "/r"
 expect Bundle.file_name("D:\\a\\dist\\x.zip") == "x.zip" and Bundle.file_name("dist/x.zip") == "x.zip"
-expect Bundle.input_target("x64v1musl") == "x64musl" and Bundle.input_target("x64win") == "x64win"
-expect Bundle.host_library("x64win") == "host.lib" and Bundle.host_library("arm64mac") == "libhost.a"
+expect Bundle.input_target("x64v1musl") == "x64musl" and Bundle.input_target("x64mingw") == "x64mingw"
+expect Bundle.host_library("x64mingw") == "host.lib" and Bundle.host_library("arm64mac") == "libhost.a"
 expect Bundle.parse_sums("aa  one\nbb  two\n", ["one", "two"]) == Ok(["aa", "bb"])
 expect Bundle.parse_sums("aa  one\n", ["one", "two"]).is_err()
 expect Bundle.compare("B", "a") == Before and Bundle.compare("a", "a") == Same

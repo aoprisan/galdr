@@ -36,3 +36,26 @@ jobs:
         run: just check
       - name: Test
         run: just test
+      # Roc links the Windows app here; the job below runs it.
+      - name: Build for Windows
+        run: |
+          blueprint run build-windows
+          mkdir -p dist/windows
+          roc build examples/invoicing/main.roc --target=x64mingw --output=dist/windows/invoicing.exe
+          cp -r examples/invoicing/fixtures/traces tests/smoke.py dist/windows/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - run: ./invoicing.exe --check-host
+      - run: ./invoicing.exe replay (Get-ChildItem traces/*.json).FullName
+      - run: python smoke.py invoicing.exe httpz
+      - run: python smoke.py invoicing.exe std_io

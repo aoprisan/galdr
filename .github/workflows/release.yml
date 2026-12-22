@@ -79,7 +79,7 @@ jobs:
             echo "app [ops] { pf: platform \"$url\" }"
             echo '```'
             echo
-            echo "Targets: x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl (no Windows yet)."
+            echo "Targets: x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl, x64mingw (Windows)."
             echo "Roc nightly: $(cat .roc-version). Passes the agent-contract suite at the commit pinned in the justfile."
           } > notes.md
           gh release create "v$VERSION" dist/release/* --target "$GITHUB_SHA" --title "galdr v$VERSION" --notes-file notes.md

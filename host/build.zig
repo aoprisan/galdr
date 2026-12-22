@@ -5,7 +5,7 @@ const builtin = @import("builtin");
 const RocTarget = enum {
     // x64 (x86_64) targets
     x64mac,
-    x64win,
+    x64mingw,
     x64musl,
     x64v1musl,
 
@@ -17,7 +17,7 @@ const RocTarget = enum {
     fn toZigTarget(self: RocTarget) std.Target.Query {
         return switch (self) {
             .x64mac => .{ .cpu_arch = .x86_64, .os_tag = .macos },
-            .x64win => .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .msvc },
+            .x64mingw => .{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu },
             .x64musl => .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .musl },
             .x64v1musl => .{
                 .cpu_arch = .x86_64,
@@ -39,7 +39,7 @@ const RocTarget = enum {
     fn targetDir(self: RocTarget) []const u8 {
         return switch (self) {
             .x64mac => "x64mac",
-            .x64win => "x64win",
+            .x64mingw => "x64mingw",
             .x64musl => "x64musl",
             .x64v1musl => "x64v1musl",
             .arm64mac => "arm64mac",
@@ -50,7 +50,7 @@ const RocTarget = enum {
 
     fn libFilename(self: RocTarget) []const u8 {
         return switch (self) {
-            .x64win => "host.lib",
+            .x64mingw => "host.lib",
             else => "libhost.a",
         };
     }
@@ -65,8 +65,8 @@ const RocTarget = enum {
 };
 
 /// All cross-compilation targets for `zig build`
-/// x64win is left out: bifrost_host compiles SQLite's C source, which needs libc
-/// headers Zig does not ship for the msvc ABI (docs/DECISIONS.md, M3).
+/// Windows is x64mingw: bifrost_host compiles SQLite's C source, which needs libc
+/// headers Zig ships for the gnu ABI and not for msvc (docs/DECISIONS.md).
 const all_targets = [_]RocTarget{
     .x64mac,
     .x64musl,
@@ -74,6 +74,7 @@ const all_targets = [_]RocTarget{
     .arm64mac,
     .arm64musl,
     .arm64v1musl,
+    .x64mingw,
 };
 
 pub fn build(b: *std.Build) void {
@@ -104,14 +105,31 @@ pub fn build(b: *std.Build) void {
     all_step.dependOn(&copy_all.step);
     copy_all.step.dependOn(&runtime_stage.step);
 
+    const mingw = b.addExecutable(.{
+        .name = "mingw_inputs",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/mingw_inputs.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    const stage_mingw = b.addRunArtifact(mingw);
+    stage_mingw.setCwd(b.path(".."));
+    stage_mingw.addArgs(&.{ b.graph.zig_exe, ".zig-cache/mingw", "platform/targets/x64mingw" });
+    stage_mingw.has_side_effects = true;
+    all_step.dependOn(&stage_mingw.step);
+
     // Build for each Roc target
     for (all_targets) |roc_target| {
         const target = b.resolveTargetQuery(roc_target.toZigTarget());
         const host_lib = buildHostLib(b, target, optimize, null);
 
         // Copy to platform/targets/{target}/libhost.a (or host.lib for Windows)
+        const blank = b.addRunArtifact(mingw);
+        blank.addArg("blank");
+        blank.addFileArg(host_lib.getEmittedBin());
         copy_all.addCopyFileToSource(
-            host_lib.getEmittedBin(),
+            blank.addOutputFileArg(roc_target.libFilename()),
             b.pathJoin(&.{ "..", "platform", "targets", roc_target.targetDir(), roc_target.libFilename() }),
         );
     }
@@ -137,6 +155,8 @@ pub fn build(b: *std.Build) void {
     );
     // Every target links against its staged linker inputs, not only musl.
     copy_native.step.dependOn(&runtime_stage.step);
+
+    if (native_roc_target == .x64mingw) native_step.dependOn(&stage_mingw.step);
 
     if (native_roc_target.baselineMuslTarget()) |baseline_roc_target| {
         const baseline_lib = buildHostLib(b, b.resolveTargetQuery(baseline_roc_target.toZigTarget()), optimize, ledger);
@@ -164,6 +184,7 @@ pub fn build(b: *std.Build) void {
     });
     host_tests.root_module.addOptions("ledger", b.addOptions());
     test_step.dependOn(&b.addRunArtifact(host_tests).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mingw.root_module })).step);
 }
 
 /// Run the linker-input tool from the repository root (the parent of host/): it reads
@@ -190,7 +211,7 @@ fn detectNativeRocTarget(target: std.Target) ?RocTarget {
             else => null,
         },
         .windows => switch (target.cpu.arch) {
-            .x86_64 => .x64win,
+            .x86_64 => .x64mingw,
             .aarch64 => null,
             else => null,
         },

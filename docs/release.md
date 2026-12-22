@@ -33,9 +33,11 @@ The last line printed is the platform URL for the app header:
 app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
 ```
 
-The archive name is a content hash. Rebuilding on the same machine gives the same
-name. CI and a local build do not: v0.1.0 is `3qenT1…` from CI and `3RmCMT…` locally,
-from the same commit. So the release URL is the one CI publishes, never a local one.
+The archive name is a content hash. `build-release` makes the host libraries the same bytes
+on every x86-64 Linux machine: it compiles on one CPU, because the names of some symbols say
+which compiler thread made them, with Zig's cache inside the checkout, and blanks the cache
+keys that static libraries hold (`host/tools/mingw_inputs.zig`). Before 0.7.0 a local build
+had another name than CI's. The release URL is the one CI publishes.
 
 ## Releases
 
@@ -54,9 +56,14 @@ from the same commit. So the release URL is the one CI publishes, never a local 
 
 ## Targets
 
-x64mac, arm64mac, x64musl, x64v1musl, arm64musl and arm64v1musl. There is no x64win: the
-host compiles SQLite, which needs libc headers that Zig does not ship for the msvc ABI
-(DECISIONS, M3).
+x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl and x64mingw (Windows).
+There is no x64win: the host compiles SQLite, which needs libc headers that Zig does not
+ship for the msvc ABI. An x64mingw app needs nothing installed on Windows 10 or later, and
+`<app> sim` does not run there. Build one from any machine:
+
+```bash
+roc build main.roc --target=x64mingw --output=app.exe
+```
 
 ## Publishing
 

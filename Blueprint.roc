@@ -48,13 +48,17 @@ config = [
 					),
 				],
 			),
-			Expect(["roc", "sha256sum"]),
+			Expect(["roc", "sha256sum", "taskset"]),
 		],
 	),
 	Shell("default", [Use("dev")]),
 	Task("fetch-link-inputs", [Use("dev"), Run(["zig", "build", "--build-file", "host/build.zig", "fetch-link-inputs"])]),
 	Task("build-host", [Use("dev"), Run(["zig", "build", "--build-file", "host/build.zig", "native", "-Doptimize=ReleaseSafe"])]),
-	Task("build-release", [Use("dev"), Run(["zig", "build", "--build-file", "host/build.zig", "-Doptimize=ReleaseSafe"])]),
+	# On one CPU, as the names of some local symbols say which compiler thread made them:
+	# the same commit is then the same bundle on every x86-64 Linux machine. The cache is
+	# inside the checkout because Windows libraries hold its path.
+	Task("build-release", [Use("dev"), Run(["env", "ZIG_GLOBAL_CACHE_DIR=.zig-cache/global", "taskset", "-c", "0", "zig", "build", "--build-file", "host/build.zig", "-Doptimize=ReleaseSafe"])]),
+	Task("build-windows", [Use("dev"), Run(["zig", "build", "--build-file", "host/build.zig", "native", "-Dtarget=x86_64-windows-gnu", "-Doptimize=ReleaseSafe"])]),
 	Task("test-host", [Use("dev"), Run(["zig", "build", "--build-file", "host/build.zig", "test"])]),
 	Task("bundle", [Use("dev"), Run(["roc-stable", "scripts/bundle.roc", "--"])]),
 	Task("sbom", [Use("dev"), Run(["roc-stable", "scripts/sbom.roc"])]),
