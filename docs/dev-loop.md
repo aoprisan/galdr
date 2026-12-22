@@ -19,6 +19,7 @@ Every operation call is traced. Its trace id is the `trace` member of the respon
 
 - `GET /_agent/trace/{id}` is the contract's trace document.
 - `GET /_agent/trace/{id}/replay` is the replay record. It holds the input, the idempotency key, the clock reading the call saw, and every record it read.
+- For a call made with a credential, both answer only when the request carries the same credential (`-H 'Authorization: Bearer …'`); without it they answer 404.
 
 Save a record and replay it against your edited code:
 

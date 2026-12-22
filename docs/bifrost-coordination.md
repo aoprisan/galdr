@@ -121,3 +121,10 @@ per-route limits, and a `"error"` member on REST problems. galdr pins the tag `v
 which gives the same hash as the git fetch (checked against the 0.6.0 pin). galdr
 moves `_caller` and `_request` out of the input and into `loaded` (`caller`,
 `request`), since Roc ops parse their input strictly.
+
+## 12. After 0.9.0: private traces and a retry window
+
+galdr pins `cc52d60` on bifrost's main (aoprisan/bifrost#28), which has no tag yet.
+`App.handle` checks who may read a trace, job or approval, so galdr adds nothing there;
+`ServeOptions.retry_window_ns` comes from `GALDR_RETRY_DAYS`. When bifrost tags its next
+version, move the pin to the tag.

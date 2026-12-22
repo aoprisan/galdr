@@ -248,7 +248,7 @@ pub fn llms(gpa: std.mem.Allocator, ops: []const galdr.OpInfo, info: host.Info) 
         \\- [OpenAPI](/openapi.json)
         \\- [Agent card](/.well-known/agent-card.json)
         \\- [MCP](/mcp): Streamable HTTP, one tool per operation (`.` becomes `_`)
-        \\- Traces: `GET /_agent/trace/{id}` with the `trace` of any response
+        \\- Traces: `GET /_agent/trace/{id}` with the `trace` of any response (a call made with a credential: only with the same one)
         \\
     ) catch return error.OutOfMemory;
     return aw.written();

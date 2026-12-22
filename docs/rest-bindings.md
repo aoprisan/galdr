@@ -148,6 +148,7 @@ host does the I/O, Roc decides. `examples/accounts` uses all of it and
 | Where a call came from | `Op.request_context(op)`: `loaded.request` = `{peer, client_ip, proxied, headers: [{name, value}]}`; `Op.presence(op)` adds `online` and `active_day` | `GALDR_CONTEXT_HEADERS`, `GALDR_TRUSTED_PROXIES` |
 | Push | `Effect.notify(subject, record)`, `Effect.notify_all(record)`: sent after commit | `GALDR_LIVE_PATH` (WebSocket; `?token=`), `GALDR_LIVE_AUTH`, `GALDR_LIVE_PRESENCE` |
 | Browsers | | `GALDR_CORS_ORIGINS` |
+| How long calls are remembered | | `GALDR_RETRY_DAYS` (30; 0 is forever) |
 | Whole-value and raw bodies | `Op.http_body(op, Value("doc"))`, `Op.http_body(op, Raw("photo"))` (base64 in a `Str` field), `Op.http_max_body(op, bytes)` | `GALDR_MAX_BODY` (default 1 MiB) |
 | Errors with a message | a domain error's payload is its `detail`; REST problems carry `"error"` too | |
 | Transport | | `GALDR_TRANSPORT=std_io` |
