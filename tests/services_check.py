@@ -291,6 +291,10 @@ with tempfile.TemporaryDirectory() as tmp:
         server.wait()
         cut.join()
         server = start(AGENT_CONTRACT_AUTO_APPROVE="1")
+        # Until then the charge may or may not have happened, so nobody else may pay.
+        status, res = call("order.pay", "c2", {"order_id": o})
+        check(status == 503 and res["error"]["code"] == "records_in_doubt" and res["error"]["retryable"], "another payment after the kill", res)
+        check(status_of(o) == "unpaid", "a read after the kill")
         status, res = call("order.pay/commit", "c1", {"commit_token": token})
         check(status == 200 and res["data"]["status"] == "paid" and status_of(o) == "paid", "a commit sent again after a kill", res)
         check(call("order.pay/commit", "c1", {"commit_token": token})[1]["data"] == res["data"], "a commit sent a third time")

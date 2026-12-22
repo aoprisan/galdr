@@ -34,6 +34,7 @@ test: check
     just refunds-check 18078
     just migrate-check 18073
     just operate-check 18072
+    just readers-check 18070
     roc build examples/accounts/main.roc --output=accounts
     just accounts-check 18077
     roc build examples/quotes/main.roc --output=quotes
@@ -48,6 +49,18 @@ services-check port:
     python3 tests/services_check.py ./checkout {{port}} httpz & a=$!; \
       python3 tests/services_check.py ./checkout $(({{port}} + 1)) std_io & b=$!; \
       ok=0; wait $a || ok=1; wait $b || ok=1; exit $ok
+
+# Roc ops on several threads at once (examples/invoicing, built as ./invoicing): readers
+# beside a writer, every answer checked, on both transports at once (PORT and PORT + 1).
+readers-check port:
+    python3 tests/readers_check.py ./invoicing {{port}} httpz & a=$!; \
+      python3 tests/readers_check.py ./invoicing $(({{port}} + 1)) std_io & b=$!; \
+      ok=0; wait $a || ok=1; wait $b || ok=1; exit $ok
+
+# bifrost's benchmark on Roc ops (bench/main.roc), with bifrost checked out next to this
+# repository (about 8 minutes; run it with nothing else running).
+bench transport="httpz" *args:
+    bench/run.sh ../bifrost/bench/matrix.py {{transport}} {{args}}
 
 # Every example in a simulated world (docs/simulation.md): `just sim`, `just sim 2000`.
 sim seeds="200":

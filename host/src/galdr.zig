@@ -527,6 +527,8 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .call = trampolines[i],
         .idempotency_key_required = op.key_required,
         .gated_effects = op.gated,
+        // Roc counts references atomically, so its code may run on several threads.
+        .reads_only = op.classes.count() == 1 and op.classes.contains(.read),
         .job = op.job,
         .cost = op.cost,
         .http = op.http,

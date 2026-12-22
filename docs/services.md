@@ -49,7 +49,9 @@ recorded answers.
 
 Every call carries an `Idempotency-Key` header (`Service.key_header` renames it). It is
 derived from the op, the caller's key and the call's position, so a retry sends the same
-one. **A service that ignores the key can act twice**: when it acted but its answer was
+one. After a crash during a call, the rows it used wait up to 10 minutes for that retry: a
+call that would change them, or call out on their account, gets a retryable 503
+`records_in_doubt`. **A service that ignores the key can act twice**: when it acted but its answer was
 lost, when a later call in the same op failed, or when the server died before the commit.
 Use services that honour a key for anything that matters.
 
@@ -66,6 +68,7 @@ world has changed. Check everything that can fail before naming a call.
 | `form(s)` | A form-encoded body. Members must be strings, numbers or booleans. |
 | `key_header(s, name)` | The idempotency header. |
 | `timeout_ms(s, ms)` | 10000 by default, 60000 at most. |
+| `rename(s, "message_id", "MessageID")` | The JSON name of a member that Roc cannot spell as a field, in requests and answers, at any depth. |
 
 The host reads secrets when it starts, and refuses to serve (or to run
 `approvals approve` without a server) while one is missing. They do not reach Roc, traces, replay records
@@ -87,8 +90,6 @@ service-effects).
 - `<app> approvals approve` lets the running server make the calls and waits for the end.
   When a service is down, the command exits with 1 and the approval stays pending: approving
   it again sends the same key.
-- Roc record fields start with a lowercase letter, so a service that needs or answers
-  members like `MessageID` cannot be typed yet.
 - No proxy support, client certificates, compressed answers, or nested form bodies.
 - HTTPS trusts the system's certificates, so a container image needs them installed
   (`ca-certificates`).

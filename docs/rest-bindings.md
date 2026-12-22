@@ -129,7 +129,6 @@ galdr: contract problem: invoice.delete: binds GET /invoices/{invoice_id}: GET i
 
 As in bifrost: raw handlers (webhooks, HTML), `ETag`, and several routes per op. Each
 would need a design that keeps `hosted {}` empty. Not yet in galdr (bifrost has them):
-free-form JSON fields (`bf.Json`; a Roc input field must have a type the codec knows),
 `lastSeen`, random codes (`Id.derive` from the idempotency key stands in), operator
 ops run from the command line, and `active_day`/`online` beyond what `loaded.request`
 carries.

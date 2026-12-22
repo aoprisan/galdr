@@ -51,6 +51,8 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
 | `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
 | `just services-check PORT` | Runs `examples/checkout` against fake payment and mail services on both transports (part of `just test`). |
+| `just readers-check PORT` | Roc ops on several threads: 12 readers beside a writer, every answer checked (part of `just test`). |
+| `just bench` | bifrost's benchmark on `bench/main.roc`, from the bifrost checkout next to this one (about 8 minutes, alone on the machine). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
 | `just migrate-check PORT` | Starts `examples/refunds` on a database in its first shape (part of `just test`). |
 | `just operate-check PORT` | Health, metrics, a backup under writes, a kill and a restore on both transports (part of `just test`). |
@@ -155,8 +157,14 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       (`docs/migrations.md`). `examples/refunds` has one; `just migrate-check`.
 - [x] **M24: operations.** Metrics, `/_agent/health`, `GALDR_ADDRESS`, `GALDR_CALLER`,
       `GALDR_PUBLIC_URL` and `docs/deployment.md`; `just operate-check`.
-- [ ] **M25: next.** Candidates: request and answer members Roc cannot name; free-form JSON
-      fields; reproducible bundles across machines; Windows; the roc-awesome entry.
+- [x] **M25: any JSON and any name.** `Any`, `Op.rename`, `Service.rename`; both used by
+      `examples/checkout`, checked by `just services-check`.
+- [x] **M26: Windows, reproducible bundles, reads side by side.** Target `x64mingw`, run on
+      Windows by CI (`tests/smoke.py`); `build-release` gives the same bytes on every x86-64
+      Linux machine; ops that only read run beside the others (`just readers-check`);
+      `just bench` measures Roc ops with bifrost's benchmark.
+- [ ] **M27: next.** Candidates: renames in live messages and source events; the roc-awesome
+      entry (the maintainer's).
 
 ## Definition of done
 
