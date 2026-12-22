@@ -14,6 +14,8 @@ examples/invoicing the reference app from reference-app/invoicing.md in the cont
 examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
+                   sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
+examples/*/sim.json the scenario each example is simulated with
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
 
@@ -48,6 +50,8 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
 | `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
+| `just sim [SEEDS]` | Runs every example in a simulated world with faults and server kills (`docs/simulation.md`; 100 seeds each in `just test`). |
+| `just stack` | Tests the bifrost and norn checkouts next to this one, then simulates every example on them instead of the pins. |
 | `just bundle` | Builds the release platform bundle and gates it (`docs/release.md`). |
 | `just conformance` | Runs the whole agent-contract suite (aoprisan/agents-web-framework, pinned in the justfile) against it. |
 
@@ -123,7 +127,12 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M17: examples/quotes.** A septar-shaped app on `fake-ticks` with an `mqtt` sink;
       `just quotes-check` on both transports (in `just test`). Adapter packages are not
       built: `docs/DECISIONS.md` (2026-12-16) says why and when to revisit. Version 0.6.0.
-- [ ] **M18: next.** Candidates: free-form JSON fields; more than
+- [x] **M18: simulation.** `<app> sim <scenario.json>` runs the Roc app on bifrost's
+      server inside a norn world (norn v0.2.0): clients retry through cuts, swarm faults
+      and server kills, and the contract's guarantees are checked on every seed. All
+      four examples have a scenario; `just sim-check` is in `just test` and also proves
+      that a planted bug is found. `just stack` tests the three repositories together.
+- [ ] **M19: next.** Candidates: free-form JSON fields; more than
       one call per outside service; reproducible bundles across machines; Windows; the
       roc-awesome entry.
 

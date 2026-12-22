@@ -13,6 +13,9 @@ one transaction and serves the agent contract. So:
 - **Replay is exact.** A trace stores the input, what the call read and the time it
   saw; `decide` is a pure function, so `invoicing replay <record>` re-runs it and gets
   the same decision, or shows how a code change altered it.
+- **Failures are rehearsed.** `invoicing sim <scenario>` runs the app, its server and its
+  clients in a simulated world, cuts the network, kills the server, and checks that no
+  call is lost or applied twice (`docs/simulation.md`). A failing seed replays exactly.
 
 ```roc
 create_invoice : CreateIn, Loaded -> Try(Decision(CreateOut), [CustomerNotFound, CurrencyMismatch])
@@ -28,6 +31,18 @@ create_invoice = |input, loaded| {
 	}
 }
 ```
+
+## The stack
+
+Three repositories make one web framework:
+
+| | |
+| --- | --- |
+| **galdr** | Write the app in Roc, as pure functions. |
+| [bifrost](https://github.com/aoprisan/bifrost) | Serves it: transport, store, idempotency, plans, jobs, discovery. Also usable from Zig directly. |
+| [norn](https://github.com/aoprisan/norn) | The simulated world the whole server is tested in. |
+
+`just stack` tests the three checkouts against each other.
 
 galdr implements [agent-contract](https://github.com/aoprisan/agents-web-framework) v0.2. Its host
 reuses `bifrost_host` from [bifrost](https://github.com/aoprisan/bifrost).

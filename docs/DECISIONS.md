@@ -2,6 +2,17 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: `<app> sim` (`host/src/sim.zig`, `docs/simulation.md`) runs the app, its
+  server and its clients in a norn world. It is a subcommand of every app, like
+  `replay`, not a separate package as in bifrost: a Roc author has no Zig build to add
+  a test to, and only the linked binary has the app's Roc code. It costs about 370 KB.
+  The checks come from the contract, not from the scenario; "exactly once" is checked by
+  comparing record ids with a fault-free run, which works because ids derive from the
+  idempotency key. norn is pinned by its tag `v0.2.0`. It declares Zig 0.17.1, for its
+  own tests; Zig does not enforce that on dependencies, and the simulations give the
+  same digests on 0.17.0 and 0.17.1, so the host stays on the template's 0.17.0.
+  bifrost is pinned by commit (`152fbd3`) until its next tag, for `Store.afterCrash` and
+  for jobs that finish after a restart.
 - 2026-12-16: Sources, live topics and quiet reads on bifrost 0.8.0 (M14 to M17,
   `docs/feeds.md` section 0). Deviations from the design in that document:
   `on_event` returns `List(Effect)`, not a `Try`: a source has no caller to answer,
