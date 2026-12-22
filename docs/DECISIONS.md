@@ -2,6 +2,10 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: A token and what it opened (bifrost pinned at `acc0f6c`, whose decisions give the
+  reasons). `Effect.revoke_credentials` closes the subject's live connections, the trace of an
+  anonymous call that answers a token is its subject's, no trace holds a valid token, and a
+  commit token works for its caller only. Checked by `just accounts-check`.
 - 2026-12-22: Calls are answered once their writes are on the disk (bifrost pinned at
   `197ed11`; `GALDR_DURABLE_WRITES=off` for a slow disk). A plan's commit cut off by a crash
   can be sent again with its key: it answered 410, though the charge may have happened.

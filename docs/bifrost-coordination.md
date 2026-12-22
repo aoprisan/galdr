@@ -169,3 +169,9 @@ galdr pins `3cbcee1`: `App.decideBeside` hands an approved call to the running s
 galdr pins `197ed11`: a plan's commit can be sent again with its key, a server starts beside a
 shell command after a crash, and calls wait for the disk (`ServeOptions.durable_writes`,
 here `GALDR_DURABLE_WRITES`).
+
+## 20. Access boundaries
+
+galdr pins `acc0f6c`: four ways past the documented limits are closed (tokens in traces, the
+trace of a registration, another caller's commit token, live connections after a revocation).
+bifrost's `docs/deployment.md` (Who can use what) maps the rest, and what is left to the app.

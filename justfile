@@ -161,8 +161,9 @@ accounts-check port:
         GALDR_LIVE_PATH=/v1/live GALDR_LIVE_AUTH=1 GALDR_LIVE_PRESENCE=1 GALDR_CONTEXT_HEADERS=cf-ipcountry ./accounts 2>"$dir/log" & pid=$!
       for _ in $(seq 50); do curl -s -o /dev/null --noproxy '*' $b/_agent/ops && break; sleep 0.1; done
       python3 tests/accounts_live.py $b || { cat "$dir/log"; kill $pid; exit 1; }
-      trace=$(curl -s --noproxy '*' -X POST $b/v1/members -d '{"id":"cy","name":"Cy"}' -D - -o /dev/null | tr -d '\r' | sed -n 's/^[Xx]-[Tt]race-[Ii]d: //p')
-      curl -s --noproxy '*' "$b/_agent/trace/$trace/replay" > "$dir/join.json"
+      trace=$(curl -s --noproxy '*' -X POST $b/v1/members -d '{"id":"cy","name":"Cy"}' -D - -o "$dir/cy.json" | tr -d '\r' | sed -n 's/^[Xx]-[Tt]race-[Ii]d: //p')
+      token=$(sed -n 's/.*"token":"\([0-9a-f]*\)".*/\1/p' "$dir/cy.json")
+      curl -s --noproxy '*' -H "Authorization: Bearer $token" "$b/_agent/trace/$trace/replay" > "$dir/join.json"
       grep -q '<credential>' "$dir/join.json" || { echo "accounts-check: the token is in the trace"; exit 1; }
       ./accounts replay "$dir/join.json" | grep -q '^same ' || { echo "accounts-check: the join does not replay"; exit 1; }
       kill $pid; wait $pid 2>/dev/null || true; rm -rf "$dir"
