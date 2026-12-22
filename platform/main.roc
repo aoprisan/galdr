@@ -4,7 +4,7 @@ platform ""
 		sources : List(Source),
 		migrations : List(Migration),
 	}
-	exposes [Op, Query, Effect, Id, Check, Page, Source, Service, Migration]
+	exposes [Any, Check, Effect, Id, Migration, Op, Page, Query, Service, Source]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
@@ -34,29 +34,29 @@ import Page
 import Source
 import Service
 import Migration
+import Any
 import JsonText
 
 ## Every op descriptor, plus contract problems, as JSON. Called once by the host at
 ## startup; the host refuses to serve while `problems` is not empty.
 describe_for_host : {} -> Str
 describe_for_host = |{}|
-	JsonText.object(
-		[
-			("galdr", JsonText.str("0.6.0")),
-			("agent_contract", JsonText.str("0.3")),
-			("ops", JsonText.array(ops.map(Op.descriptor))),
-			("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
-			("http", JsonText.array(ops.keep_oks(Op.http_json))),
-			("context", JsonText.array(ops.keep_oks(Op.context_json))),
-			("live", JsonText.array(ops.keep_oks(Op.live_json))),
-			("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
-			("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
-			("indexes", JsonText.array(List.join(ops.map(Op.indexes_json)))),
-			("sources", JsonText.array(sources.map(Source.descriptor))),
-			("migrations", JsonText.array(migrations.map(Migration.descriptor))),
-			("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
-		],
-	)
+	JsonText.object([
+		("galdr", JsonText.str("0.6.0")),
+		("agent_contract", JsonText.str("0.3")),
+		("ops", JsonText.array(ops.map(Op.descriptor))),
+		("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
+		("http", JsonText.array(ops.keep_oks(Op.http_json))),
+		("context", JsonText.array(ops.keep_oks(Op.context_json))),
+		("live", JsonText.array(ops.keep_oks(Op.live_json))),
+		("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
+		("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
+		("renames", JsonText.array(ops.keep_oks(Op.renames_json))),
+		("indexes", JsonText.array(List.join(ops.map(Op.indexes_json)))),
+		("sources", JsonText.array(sources.map(Source.descriptor))),
+		("migrations", JsonText.array(migrations.map(Migration.descriptor))),
+		("problems", JsonText.array(List.concat(Op.check(ops), Source.check(sources)).map(JsonText.str))),
+	])
 
 ## Op name, input JSON -> queries JSON, or error JSON.
 load_for_host : Str, Str -> Str

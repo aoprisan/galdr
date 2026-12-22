@@ -23,6 +23,7 @@ Service := {
 	form : Bool,
 	key_header : Str,
 	timeout_ms : U64,
+	renames : List({ field : Str, json_name : Str }),
 }.{
 	## A JSON over HTTP service.
 	##
@@ -48,6 +49,7 @@ Service := {
 		form: Bool.False,
 		key_header: "Idempotency-Key",
 		timeout_ms: 10000,
+		renames: [],
 	}
 
 	## Send `Authorization: Bearer <secret>`. `variable` names the environment variable
@@ -79,10 +81,17 @@ Service := {
 	key_header : Service, Str -> Service
 	key_header = |s, header_name| { ..s, key_header: header_name }
 
-	## How long the call may take, 10000 ms by default, 60000 at most. The store is
-	## locked meanwhile, so other calls wait.
+	## How long the call may take, 10000 ms by default, 60000 at most.
 	timeout_ms : Service, U64 -> Service
 	timeout_ms = |s, ms| { ..s, timeout_ms: ms }
+
+	## Call a field something else on the wire than in Roc, whose field names are
+	## lowercase letters, digits and `_`: `Service.rename(s, "message_id", "MessageID")`.
+	## It holds for every member of that name, at any depth, in the request (`message_id`
+	## is sent as `MessageID`) and in a 2xx answer (`MessageID` is read as `message_id`).
+	## `planned`, `{field}` in the URL, plans and traces use the Roc name.
+	rename : Service, Str, Str -> Service
+	rename = |s, field, json_name| { ..s, renames: s.renames.append({ field, json_name }) }
 
 	name : Service -> Str
 	name = |s| s.name
@@ -90,18 +99,17 @@ Service := {
 	## The service as the host reads it.
 	to_json : Service -> Str
 	to_json = |s|
-		JsonText.object(
-			[
-				("name", JsonText.str(s.name)),
-				("method", JsonText.str(s.method)),
-				("url", JsonText.str(s.url)),
-				("planned", s.planned),
-				("headers", JsonText.array(s.headers)),
-				("form", if s.form "true" else "false"),
-				("key_header", JsonText.str(s.key_header)),
-				("timeout_ms", s.timeout_ms.to_str()),
-			],
-		)
+		JsonText.object([
+			("name", JsonText.str(s.name)),
+			("method", JsonText.str(s.method)),
+			("url", JsonText.str(s.url)),
+			("planned", s.planned),
+			("headers", JsonText.array(s.headers)),
+			("form", if (s.form) "true" else "false"),
+			("key_header", JsonText.str(s.key_header)),
+			("timeout_ms", s.timeout_ms.to_str()),
+			("renames", JsonText.array(s.renames.map(JsonText.rename))),
+		])
 }
 
 with_header : Service, Str, Str, Str, Str -> Service
@@ -122,9 +130,11 @@ with_header = |s, header_name, kind, value, password|
 
 # Tests
 
+expect Service.to_json(Service.rename(test_mail, "message_id", "MessageID")).ends_with("\"renames\":[{\"roc\":\"message_id\",\"json\":\"MessageID\"}]}")
+
 test_mail = Service.http("mail.send", Post, "https://mail.example/send", { id: "planned" })
 
-expect Service.to_json(test_mail) == "{\"name\":\"mail.send\",\"method\":\"POST\",\"url\":\"https://mail.example/send\",\"planned\":{\"id\":\"planned\"},\"headers\":[],\"form\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":10000}"
+expect Service.to_json(test_mail) == "{\"name\":\"mail.send\",\"method\":\"POST\",\"url\":\"https://mail.example/send\",\"planned\":{\"id\":\"planned\"},\"headers\":[],\"form\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":10000,\"renames\":[]}"
 expect Service.to_json(Service.bearer(test_mail, "MAIL_TOKEN")).contains("\"headers\":[{\"name\":\"Authorization\",\"kind\":\"bearer\",\"value\":\"MAIL_TOKEN\",\"password\":\"\"}]")
 expect Service.to_json(Service.basic(test_mail, "USER", "PASS")).contains("\"kind\":\"basic\",\"value\":\"USER\",\"password\":\"PASS\"")
 expect Service.to_json(Service.form(Service.timeout_ms(test_mail, 500))).contains("\"form\":true,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":500")

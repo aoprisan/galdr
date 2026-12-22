@@ -337,6 +337,31 @@ Codec := [].{
 			}
 	}
 
+	## Read any JSON value at the cursor, building it with `make` (`Any`).
+	any = |s, make|
+		match s.mode {
+			Schema => Ok({ value: make.null, rest: emit(s, "{}") })
+			Parse => read_any(s, make)
+		}
+
+	## How to write the JSON number `n` so that it stays the same value.
+	number_kind : Str -> [Whole(I128), Decimal(Dec), Float(F64), NoNumber]
+	number_kind = |n|
+		match I128.from_str(n) {
+			Ok(i) => Whole(i)
+			Err(_) => {
+				exact = !(n.contains("e") or n.contains("E")) and decimals(n) <= 18
+				match Dec.from_str(n) {
+					Ok(d) if exact => Decimal(d)
+					_ =>
+						match F64.from_str(n) {
+							Ok(f) => if (f - f == 0) Float(f) else NoNumber
+							Err(_) => NoNumber
+						}
+				}
+			}
+		}
+
 	## Parse JSON text strictly into any supported type.
 	parse : Str -> Try(a, Err) where [a.parser_for : Format -> (State -> Try({ value : a, rest : State }, Err))]
 	parse = |text| {
@@ -380,6 +405,84 @@ Codec := [].{
 		schema_text(Value.parser_for(Format.Default), [])
 	}
 }
+
+read_any = |s, make| {
+	t = ws(s)
+	b = peek(t)
+	if b == '"' {
+		text = read_string(t)?
+		Ok({ value: (make.text)(text.value), rest: text.rest })
+	} else if b == '[' or b == '{' {
+		if t.open.len() >= 64 {
+			return Err(fail(t, "nested more than 64 levels deep"))
+		}
+		closing = if (b == '[') ']' else '}'
+		var $t = ws(push(advance(t)))
+		var $items = []
+		var $members = []
+		if peek($t) == closing {
+			return Ok({ value: if (b == '[') (make.items)([]) else (make.members)([]), rest: pop(advance($t)) })
+		}
+		while Bool.True {
+			if b == '[' {
+				$t = bump(set_path($t, top($t).to_str()))
+			} else {
+				key = read_string($t)?
+				colon = ws(key.rest)
+				if peek(colon) != ':' {
+					return Err(fail(colon, "expected : after field name"))
+				}
+				$t = set_path(advance(colon), key.value)
+			}
+			name = $t.path.last() ?? ""
+			inner = read_any($t, make)?
+			if b == '[' {
+				$items = $items.append(inner.value)
+			} else {
+				$members = $members.append({ name, value: inner.value })
+			}
+			$t = ws(inner.rest)
+			if peek($t) == closing {
+				return Ok({ value: if (b == '[') (make.items)($items) else (make.members)($members), rest: pop(advance($t)) })
+			}
+			if peek($t) != ',' {
+				return Err(fail($t, "expected , or the end of the array or object"))
+			}
+			$t = ws(advance($t))
+		}
+	} else if is_number_byte(b) {
+		var $end = t.pos
+		while $end < t.bytes.len() and is_number_byte(t.bytes.get($end) ?? 0) {
+			$end = $end + 1
+		}
+		token = Str.from_utf8(t.bytes.sublist({ start: t.pos, len: $end - t.pos })) ?? ""
+		match Codec.number_kind(token) {
+			NoNumber => Err(fail(t, "not a number that can be kept"))
+			_ => Ok({ value: (make.number)(token), rest: { ..t, pos: $end } })
+		}
+	} else {
+		match literal(t, "null") {
+			Ok(rest) => Ok({ value: make.null, rest })
+			Err(_) =>
+				match literal(t, "true") {
+					Ok(rest) => Ok({ value: (make.boolean)(Bool.True), rest })
+					Err(_) =>
+						match literal(t, "false") {
+							Ok(rest) => Ok({ value: (make.boolean)(Bool.False), rest })
+							Err(_) => Err(fail(t, "expected a JSON value"))
+						}
+				}
+		}
+	}
+}
+
+## Digits after the point.
+decimals : Str -> U64
+decimals = |n|
+	match Str.split_first(n, ".") {
+		Ok({ after, .. }) => after.to_utf8().len()
+		Err(_) => 0
+	}
 
 start : [Parse, Schema], Str -> Codec.State
 start = |mode, text| { mode, lenient: Bool.False, bytes: Str.to_utf8(text), pos: 0, out: "", open: [], path: [], omit: "", optional: [], fields: [], rules: [] }

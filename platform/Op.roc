@@ -24,6 +24,7 @@ Op := {
 	calls : List(Service),
 	calls_out : Bool,
 	indexes : List({ table : Str, fields : List(Str) }),
+	renames : List({ field : Str, json_name : Str }),
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -100,6 +101,7 @@ Op := {
 			trace: "",
 			calls: [],
 			indexes: [],
+			renames: [],
 			calls_out: effects.any(|e| e == "external" or e == "money"),
 			load: |input_json|
 				match Codec.parse(input_json) {
@@ -295,6 +297,23 @@ Op := {
 			Err(None)
 		else
 			Ok(JsonText.object([("op", JsonText.str(op.name)), ("services", JsonText.array(op.calls.map(Service.to_json)))]))
+
+	## Call a field something else in JSON than in Roc, whose field names are lowercase
+	## letters, digits and `_`: `Op.rename(op, "vat_id", "vat-id")`. It holds for every
+	## field of that name in the input and the output, nested ones too, but not inside an
+	## `Any`. Schemas, discovery, error paths, routes and MCP all show the JSON name, and
+	## the Roc name is an unknown field to callers. Rows in the store keep the Roc name.
+	## Do several by nesting.
+	rename : Op, Str, Str -> Op
+	rename = |op, field, json_name| { ..op, renames: op.renames.append({ field, json_name }) }
+
+	## The op's renames as JSON for the host, or `None` when it has none.
+	renames_json : Op -> Try(Str, [None])
+	renames_json = |op|
+		if (op.renames.is_empty())
+			Err(None)
+		else
+			Ok(JsonText.object([("op", JsonText.str(op.name)), ("fields", JsonText.array(op.renames.map(JsonText.rename)))]))
 
 	## An index one of the op's queries needs (`Query.find`, `Query.find_mine`,
 	## `Query.page`), so it does not read the whole table: the fields compared for

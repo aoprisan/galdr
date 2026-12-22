@@ -17,6 +17,7 @@ const std = @import("std");
 const Io = std.Io;
 const host = @import("bifrost_host");
 const galdr = @import("galdr.zig");
+const rename = @import("names.zig");
 
 const log = std.log.scoped(.galdr);
 
@@ -31,6 +32,8 @@ pub const Http = struct {
     form: bool,
     key_header: []const u8,
     timeout_ms: u32,
+    /// Members called something else on the wire (`Service.rename`).
+    renames: []const rename.Rename = &.{},
 
     pub const Header = struct {
         name: []const u8,
@@ -214,6 +217,8 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
             .key_header = galdr.strField(v, "key_header") orelse return error.InvalidDescribe,
             .timeout_ms = if (timeout.integer >= 1 and timeout.integer <= max_timeout_ms) @intCast(timeout.integer) else 0,
         };
+        var bad_rename: ?[]const u8 = null;
+        if (galdr.field(v, "renames")) |r| s.renames = try rename.parse(gpa, r, &bad_rename);
         const key = try gpa.dupe(u8, s.name);
         std.mem.replaceScalar(u8, key, '.', '_');
         const why: ?[]const u8 = why: {
@@ -221,6 +226,7 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
             if (std.mem.eql(u8, s.name, "credential.issue")) break :why "the host keeps that name for Effect.issue_credential";
             if (!validUrl(s.url)) break :why "its url must be an absolute http or https URL, with {field} only in the path or query";
             if (!placeholdersClose(s.url)) break :why "its url has an unmatched { or }";
+            if (bad_rename) |b| break :why b;
             if (s.timeout_ms == 0) break :why "timeout_ms must be 1 to 60000";
             if (s.form and !s.method.requestHasBody()) break :why "form needs a body: Post, Put or Patch";
             if (!validHeaderName(s.key_header)) break :why "key_header is not a header name";
@@ -243,6 +249,8 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
 pub fn same(a: Http, b: Http) bool {
     if (a.headers.len != b.headers.len) return false;
     for (a.headers, b.headers) |x, y| if (x.kind != y.kind or !std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.value, y.value) or !std.mem.eql(u8, x.password, y.password)) return false;
+    if (a.renames.len != b.renames.len) return false;
+    for (a.renames, b.renames) |x, y| if (!std.mem.eql(u8, x.roc, y.roc) or !std.mem.eql(u8, x.json, y.json)) return false;
     return a.method == b.method and a.form == b.form and a.timeout_ms == b.timeout_ms and
         std.mem.eql(u8, a.url, b.url) and std.mem.eql(u8, a.planned, b.planned) and std.mem.eql(u8, a.key_header, b.key_header);
 }
@@ -284,6 +292,11 @@ fn prepare(arena: std.mem.Allocator, s: Http, url: []const u8, request: []const 
     }
     try out.writer.writeAll(rest);
     for (used.items) |name| _ = members.object.orderedRemove(name);
+    if (s.renames.len > 0) {
+        var path: []const u8 = "";
+        const wire = (try rename.rewrite(arena, s.renames, null, try std.json.Stringify.valueAlloc(arena, members, .{}), .to_json, &path)).?;
+        members = try std.json.parseFromSliceLeaky(std.json.Value, arena, wire, .{ .parse_numbers = false });
+    }
     if (s.method.requestHasBody()) return .{
         .url = out.written(),
         .body = if (s.form) try urlEncode(arena, members) else try std.json.Stringify.valueAlloc(arena, members, .{}),
@@ -335,7 +348,11 @@ fn callHttp(live: *Live, i: usize, req: host.ExternalRequest) anyerror![]const u
     if (answer.status.class() == .success) {
         const body = std.mem.trim(u8, answer.body, " \t\r\n");
         if (body.len == 0) return "{\"Ok\":{}}";
-        if (std.json.validate(req.arena, body) catch return error.OutOfMemory) return std.fmt.allocPrint(req.arena, "{{\"Ok\":{s}}}", .{body});
+        if (std.json.validate(req.arena, body) catch return error.OutOfMemory) {
+            var path: []const u8 = "";
+            if (s.renames.len > 0) return std.fmt.allocPrint(req.arena, "{{\"Ok\":{s}}}", .{(try rename.rewrite(req.arena, s.renames, null, body, .to_roc, &path)).?});
+            return std.fmt.allocPrint(req.arena, "{{\"Ok\":{s}}}", .{body});
+        }
         return std.fmt.allocPrint(req.arena, "{{\"Ok\":{f}}}", .{std.json.fmt(readable(answer.body), .{})});
     }
     if (status == 408 or status == 425 or status == 429 or status >= 500) {
@@ -464,6 +481,9 @@ test "prepare: placeholders are escaped, the rest is the body or the query" {
     for ([_][]const u8{ "\"..\"", "\".\"", "\"\"" }) |v|
         try testing.expectError(error.BadUrlField, prepare(a, s, s.url, try std.fmt.allocPrint(a, "{{\"customer\":{s}}}", .{v})));
     try testing.expectError(error.MissingUrlField, prepare(a, s, s.url, "{}"));
+    s.renames = &.{.{ .roc = "amount", .json = "Amount-Due" }};
+    try testing.expectEqualStrings("{\"Amount-Due\":5}", (try prepare(a, s, s.url, "{\"customer\":\"c\",\"amount\":5}")).body.?);
+    s.renames = &.{};
     s.form = true;
     try testing.expectEqualStrings("a=x%26y%3D1&ok=true", (try prepare(a, s, s.url, "{\"customer\":\"c\",\"a\":\"x&y=1\",\"ok\":true}")).body.?);
     try testing.expectError(error.NotAScalar, prepare(a, s, s.url, "{\"customer\":\"c\",\"a\":[1]}"));

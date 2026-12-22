@@ -32,7 +32,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
             status, headers, text = step
         else:
             ident = acted.setdefault(self.headers["Idempotency-Key"], f"id_{len(acted) + 1}")
-            status, headers, text = 200, {}, json.dumps({"id": ident, "extra": [1, {"a": None}]})
+            status, headers, text = 200, {}, json.dumps({"id" if "charges" in self.path else "MessageID": ident, "extra": [1, {"a": None}]})
         data = text.encode()
         self.send_response(status)
         for k, v in headers.items():
@@ -185,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check(pay["path"] == "/v1/customers/cus%2F..%2F1%20%C3%A9/charges", "path", pay)
         check(pay["body"] == "amount=2500&currency=eur" and h["content-type"] == "application/x-www-form-urlencoded", "form body", pay)
         check(h["authorization"] == f"Bearer {PAY_KEY}", "bearer", pay)
-        check(json.loads(receipt["body"])["text"].endswith(res["data"]["charge_id"] + "."), "the receipt lacks the charge id", receipt)
+        check(json.loads(receipt["body"])["TextBody"].endswith(res["data"]["charge_id"] + ".") and json.loads(receipt["body"])["To"] == "a@example.com" and res["data"]["receipt"].startswith("id_"), "the receipt lacks the charge id", receipt)
         mail_headers = {k.lower(): v for k, v in receipt["headers"].items()}
         check(mail_headers["x-mail-token"] == MAIL_KEY and "authorization" not in mail_headers, "mail headers", receipt)
         check(receipt["headers"]["Idempotency-Key"] != copy["headers"]["Idempotency-Key"], "two calls share a key", copy)
@@ -197,6 +197,16 @@ with tempfile.TemporaryDirectory() as tmp:
         open(f"{tmp}/record.json", "w").write(record)
         again = subprocess.run([BIN, "replay", f"{tmp}/record.json"], capture_output=True, text=True)
         check(again.stdout.startswith("same ") and len(seen) == 3, "replay", again)
+
+        # A free-form field keeps its value; it and its schema have the JSON name.
+        for i, free in enumerate(({"vat-id": [None, True, -1.5, {"shop_data": "é\n"}], "": 12345678901234567890}, [], None, "x")):
+            made = call("order.create", f"f{i}", {"customer": "c", "email": "a@b.c", "total_cents": 1, "shop-data": free})[1]["data"]
+            got = call("order.get", None, {"order_id": made["order_id"]})[1]["data"]
+            check(got["shop-data"] == free and "shop_data" not in got, "free-form", got)
+        schema = json.loads(request("/_agent/ops/order.create")[1])["input_schema"]
+        check(schema["properties"]["shop-data"] == {} and "shop-data" not in schema["required"] and "shop_data" not in schema["properties"], "schema", schema)
+        bad = call("order.create", "f9", {"customer": "c", "email": "a@b.c", "total_cents": 1, "shop_data": 1})
+        check(bad[0] == 400 and bad[1]["error"]["path"] == "/shop_data", "a Roc name on the wire", bad)
 
         # A refusal reaches decide: a domain error, no mail, nothing stored.
         o = order()
