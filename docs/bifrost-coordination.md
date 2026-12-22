@@ -128,3 +128,9 @@ galdr pins `cc52d60` on bifrost's main (aoprisan/bifrost#28), which has no tag y
 `App.handle` checks who may read a trace, job or approval, so galdr adds nothing there;
 `ServeOptions.retry_window_ns` comes from `GALDR_RETRY_DAYS`. When bifrost tags its next
 version, move the pin to the tag.
+
+## 13. Queries and indexes
+
+galdr pins `5ccedde` on bifrost's branch `claude/admiring-hypatia-txhtlx`: `Tx.select`
+behind `Query.find`, `find_mine` and `page`, `ServeOptions.indexes` from `Op.index`, and
+`host.invalidCursor`. Once that branch is merged, check that the pinned commit is on main.

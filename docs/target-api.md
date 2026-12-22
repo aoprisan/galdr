@@ -154,7 +154,8 @@ Op modifiers wrap `Op.define`: `Op.job` (run in the background), `Op.cost(op, un
    text in outputs: `name: { untrusted: c.name }`.
 5. **Pagination.** *Resolved (M5).* `Page.of(rows, id_of, cursor, limit)` returns `rows`
    and `next_cursor`. Return `next_cursor : Str` at the top of the output (`""` on the
-   last page), and the host moves it into the envelope.
+   last page), and the host moves it into the envelope. For a table that grows, load one
+   page with `Query.page` and return its `next_cursor` instead; `Op.index` keeps it fast.
 6. **Checks in schemas.** *Resolved (M10).* Each `Check` carries its JSON Schema keywords
    (`length` → `minLength`/`maxLength`, `range` → `minimum`/`maximum`, `at_least` →
    `minimum`, `items` → `minItems`/`maxItems`, `one_of` → `enum`). `Op.define` runs the

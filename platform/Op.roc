@@ -23,6 +23,7 @@ Op := {
 	trace : Str,
 	calls : List(Service),
 	calls_out : Bool,
+	indexes : List({ table : Str, fields : List(Str) }),
 	load : Str -> Str,
 	decide : Str, Str -> Str,
 }.{
@@ -98,6 +99,7 @@ Op := {
 			read_only: !writes,
 			trace: "",
 			calls: [],
+			indexes: [],
 			calls_out: effects.any(|e| e == "external" or e == "money"),
 			load: |input_json|
 				match Codec.parse(input_json) {
@@ -293,6 +295,23 @@ Op := {
 			Err(None)
 		else
 			Ok(JsonText.object([("op", JsonText.str(op.name)), ("services", JsonText.array(op.calls.map(Service.to_json)))]))
+
+	## An index one of the op's queries needs (`Query.find`, `Query.find_mine`,
+	## `Query.page`), so it does not read the whole table: the fields compared for
+	## equality, then the one ordered by. `Op.index(op, "task", ["state", "due"])`.
+	## Give an op several by nesting. The server builds an index in the background the
+	## first time it starts with it, and drops a table's indexes that no op declares any
+	## more (once the table has at least one declared). Not part of the descriptor.
+	index : Op, Str, List(Str) -> Op
+	index = |op, table, fields| {
+		..op,
+		indexes: op.indexes.append({ table, fields }),
+		problems: if fields.is_empty() or table.is_empty() op.problems.append("${op.name}: Op.index needs a table and at least one field (rule index-fields)") else op.problems,
+	}
+
+	## The op's indexes as JSON for the host.
+	indexes_json : Op -> List(Str)
+	indexes_json = |op| op.indexes.map(|i| JsonText.object([("table", JsonText.str(i.table)), ("fields", JsonText.array(i.fields.map(JsonText.str)))]))
 
 	## Whether the op runs on the live channel only (`live_command`, `live_connect`).
 	is_live : Op -> Bool
@@ -530,3 +549,5 @@ expect {
 	op = Op.calls(test_op("thing.make", [External], KeyRequired, []), [Service.http("a.b", Get, "https://a.example/", {})])
 	Op.check([op]) == [] and (Op.calls_json(op) ?? "").starts_with("{\"op\":\"thing.make\",\"services\":[{\"name\":\"a.b\",")
 }
+expect Op.indexes_json(Op.index(test_op("thing.list", [Read], None, []), "thing", ["state", "due"])) == ["{\"table\":\"thing\",\"fields\":[\"state\",\"due\"]}"]
+expect Op.check([Op.index(test_op("thing.list", [Read], None, []), "thing", [])]) == ["thing.list: Op.index needs a table and at least one field (rule index-fields)"]

@@ -94,6 +94,8 @@ pub const App = struct {
     sources: []const sources.Info = &.{},
     /// Every HTTP service an op declares (`Op.calls`), once each.
     services: []const outside.Http = &.{},
+    /// The indexes the ops declare (`Op.index`), by table.
+    indexes: []const host.queries.TableIndexes = &.{},
 };
 
 pub const DescribeError = error{ InvalidDescribe, TooManyOps, TooManySources, OutOfMemory };
@@ -221,6 +223,25 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         problems = found.items;
     }
 
+    var indexes: std.ArrayList(host.queries.TableIndexes) = .empty;
+    if (root.object.get("indexes")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        var found: std.ArrayList([]const u8) = .empty;
+        try found.appendSlice(gpa, problems);
+        for (list.array.items) |iv| {
+            const table = try str(iv, "table");
+            const names = field(iv, "fields") orelse return error.InvalidDescribe;
+            if (names != .array) return error.InvalidDescribe;
+            const fields = try gpa.alloc([]const u8, names.array.items.len);
+            for (names.array.items, fields) |v, *o| {
+                o.* = if (v == .string) v.string else return error.InvalidDescribe;
+                if (badName(table) or badName(o.*)) try found.append(gpa, try std.fmt.allocPrint(gpa, "an index on {f}, field {f}: names are not empty and have no quotes, backslashes or control characters (rule index-fields)", .{ std.json.fmt(table, .{}), std.json.fmt(o.*, .{}) }));
+            }
+            try addIndex(gpa, &indexes, table, fields);
+        }
+        problems = found.items;
+    }
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -240,7 +261,23 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         try public.append(gpa, desc);
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items, .indexes = indexes.items };
+}
+
+/// Add an index to its table's; several ops may declare the same one.
+fn addIndex(gpa: std.mem.Allocator, all: *std.ArrayList(host.queries.TableIndexes), table: []const u8, fields: host.queries.Index) error{OutOfMemory}!void {
+    const t = for (all.items) |*t| {
+        if (std.mem.eql(u8, t.table, table)) break t;
+    } else blk: {
+        try all.append(gpa, .{ .table = table, .indexes = &.{} });
+        break :blk &all.items[all.items.len - 1];
+    };
+    for (t.indexes) |known| {
+        if (known.len == fields.len and for (known, fields) |a, b| {
+            if (!std.mem.eql(u8, a, b)) break false;
+        } else true) return;
+    }
+    t.indexes = try std.mem.concat(gpa, host.queries.Index, &.{ t.indexes, &.{fields} });
 }
 
 /// Parse the `http` list of `roc_describe` (`Op.http`) into the ops' bindings, and
@@ -683,31 +720,104 @@ pub fn writeQueries(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, q
             } else {
                 w.writeAll("{\"Err\":\"NotFound\"}") catch return error.OutOfMemory;
             }
-        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "all") or std.mem.eql(u8, kind, "find_caller")) {
-            const all = std.mem.eql(u8, kind, "all");
+        } else if (std.mem.eql(u8, kind, "all")) {
+            try writeRows(w, try tx.list(table, find_limit));
+        } else if (std.mem.eql(u8, kind, "find") or std.mem.eql(u8, kind, "find_caller")) {
             const mine = std.mem.eql(u8, kind, "find_caller");
-            const name = if (all) "" else strField(q, "field") orelse return internal("find query without field", false);
-            const value = if (all) "" else if (mine) caller else strField(q, "value") orelse return internal("find query without value", false);
-            w.writeByte('[') catch return error.OutOfMemory;
-            var n: usize = 0;
-            const rows = if (mine and value.len == 0) &.{} else try tx.list(table, find_limit);
-            for (rows) |body| {
-                if (!all) {
-                    const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch continue;
-                    const got = strField(row, name) orelse continue;
-                    if (!std.mem.eql(u8, got, value)) continue;
-                }
-                if (n > 0) w.writeByte(',') catch return error.OutOfMemory;
-                w.writeAll(body) catch return error.OutOfMemory;
-                n += 1;
+            const name = strField(q, "field") orelse return internal("find query without field", false);
+            const value = if (mine) caller else strField(q, "value") orelse return internal("find query without value", false);
+            if (badName(table) or badName(name)) return try badQuery(arena, table, name);
+            if (mine and value.len == 0) {
+                try writeRows(w, &.{});
+            } else {
+                const where: host.queries.Where = .{ .field = name, .value = try std.json.Stringify.valueAlloc(arena, value, .{}) };
+                const found = tx.select(table, .{ .where = &.{where}, .limit = find_limit }) catch |err| switch (err) {
+                    error.InvalidCursor => unreachable, // no cursor
+                    else => |e| return e,
+                };
+                try writeRows(w, found.bodies);
             }
-            w.writeByte(']') catch return error.OutOfMemory;
+        } else if (std.mem.eql(u8, kind, "page")) {
+            if (try writePage(w, arena, tx, table, q, caller)) |p| return p;
         } else {
             return internal("unknown query kind", false);
         }
         w.writeByte(',') catch return error.OutOfMemory;
     }
     return null;
+}
+
+/// One `Query.page`: `{"rows":[...],"next_cursor":"..."}`, the cursor "" on the last page.
+fn writePage(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, table: []const u8, q: std.json.Value, caller: []const u8) RunError!?host.Problem {
+    const conditions = field(q, "where") orelse return internal("page query without where", false);
+    const order = strField(q, "order") orelse return internal("page query without order", false);
+    const after = strField(q, "after") orelse return internal("page query without after", false);
+    const limit = field(q, "limit") orelse return internal("page query without limit", false);
+    const desc = field(q, "desc") orelse return internal("page query without desc", false);
+    if (conditions != .array or limit != .integer or limit.integer < 0 or desc != .bool) return internal("malformed page query", false);
+    if (badName(table)) return try badQuery(arena, table, order);
+    if (order.len > 0 and badName(order)) return try badQuery(arena, table, order);
+    var where: std.ArrayList(host.queries.Where) = .empty;
+    for (conditions.array.items) |c| {
+        const name = strField(c, "field") orelse return internal("page condition without field", false);
+        const compare = strField(c, "compare") orelse return internal("page condition without compare", false);
+        if (badName(name)) return try badQuery(arena, table, name);
+        if (std.mem.eql(u8, compare, "any")) continue;
+        if (std.mem.eql(u8, compare, "caller")) {
+            if (caller.len == 0) {
+                w.writeAll("{\"rows\":[],\"next_cursor\":\"\"}") catch return error.OutOfMemory;
+                return null;
+            }
+            try where.append(arena, .{ .field = name, .value = try std.json.Stringify.valueAlloc(arena, caller, .{}) });
+            continue;
+        }
+        const value = field(c, "value") orelse return internal("page condition without value", false);
+        if (value == .object or value == .array) {
+            var p = internal("a query compares with a record or a list", false);
+            p.detail = try std.fmt.allocPrint(arena, "the condition on \"{s}\" of {s} has {f}; compare with a Str, a number or a Bool", .{ name, table, std.json.fmt(value, .{}) });
+            return p;
+        }
+        try where.append(arena, .{
+            .field = name,
+            .compare = std.meta.stringToEnum(host.queries.Compare, compare) orelse return internal("page condition with an unknown compare", false),
+            .value = try std.json.Stringify.valueAlloc(arena, value, .{}),
+        });
+    }
+    const page = tx.select(table, .{
+        .where = where.items,
+        .order_by = if (order.len > 0) order else null,
+        .desc = desc.bool,
+        .after = if (after.len > 0) after else null,
+        .limit = @min(@as(usize, @intCast(limit.integer)), find_limit),
+    }) catch |err| switch (err) {
+        error.InvalidCursor => return host.invalidCursor(),
+        else => |e| return e,
+    };
+    w.writeAll("{\"rows\":") catch return error.OutOfMemory;
+    try writeRows(w, page.bodies);
+    w.writeAll(",\"next_cursor\":") catch return error.OutOfMemory;
+    writeJsonStr(w, page.next orelse "") catch return error.OutOfMemory;
+    w.writeByte('}') catch return error.OutOfMemory;
+    return null;
+}
+
+fn writeRows(w: *std.Io.Writer, bodies: []const []const u8) error{OutOfMemory}!void {
+    w.writeByte('[') catch return error.OutOfMemory;
+    for (bodies, 0..) |body, i| {
+        if (i > 0) w.writeByte(',') catch return error.OutOfMemory;
+        w.writeAll(body) catch return error.OutOfMemory;
+    }
+    w.writeByte(']') catch return error.OutOfMemory;
+}
+
+fn badName(name: []const u8) bool {
+    return !host.queries.validName(name);
+}
+
+fn badQuery(arena: std.mem.Allocator, table: []const u8, name: []const u8) error{OutOfMemory}!host.Problem {
+    var p = internal("a query names a table or field that cannot exist", false);
+    p.detail = try std.fmt.allocPrint(arena, "table {f}, field {f}: names are not empty and have no quotes, backslashes or control characters", .{ std.json.fmt(table, .{}), std.json.fmt(name, .{}) });
+    return p;
 }
 
 const Decided = struct { output: std.json.Value, effects: std.json.Value };
@@ -807,7 +917,7 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
 /// Outside calls one op call may make.
 const max_calls = 16;
 
-/// Rows a `find` query scans. Bounded so one call cannot read a whole large table.
+/// Rows a query loads at most. Bounded so one call cannot load a whole large table.
 const find_limit = 10_000;
 
 fn missingRecord(arena: std.mem.Allocator, op: *const OpInfo, verb: []const u8, table: []const u8, id: []const u8) !host.Problem {
@@ -1365,6 +1475,70 @@ test "all queries; updates merge fields; irreversible ops need approval" {
     try testing.expectEqual(true, field(field(decided, "response").?, "ok").?.bool);
     const sealed = field(field((try strict.post("/op/t.find", "", null, "{\"name\":\"a\"}")).v, "data").?, "rows").?.array.items;
     try testing.expectEqual(true, field(sealed[0], "sealed").?.bool);
+}
+
+test "queries: find, find_mine and pages; bad names, values and cursors" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    var tx: host.Tx = .{ .store = &store, .arena = arena, .mode = .live, .op = "a.b", .id_seed = "k" };
+    for ([_][2][]const u8{
+        .{ "a", "{\"id\":\"a\",\"owner\":\"ann\",\"due\":3}" },
+        .{ "b", "{\"id\":\"b\",\"owner\":\"ann\",\"due\":9}" },
+        .{ "c", "{\"id\":\"c\",\"owner\":\"bob\",\"due\":5}" },
+        .{ "d", "{\"id\":\"d\",\"owner\":\"ann\"}" },
+    }) |r| try tx.insert("task", r[0], r[1]);
+    const run_ = struct {
+        /// The ids loaded, in order, then ">" with a next page; or the problem's title.
+        fn f(a: std.mem.Allocator, t: *host.Tx, query: []const u8, caller: []const u8, next: *[]const u8) ![]const u8 {
+            const qs = try std.json.parseFromSliceLeaky(std.json.Value, a, query, .{});
+            var aw: std.Io.Writer.Allocating = .init(a);
+            if (try writeQueries(&aw.writer, a, t, &.{qs}, caller)) |p| return p.title;
+            const body = aw.written()[0 .. aw.written().len - 1]; // the comma
+            const got = field(try std.json.parseFromSliceLeaky(std.json.Value, a, try std.fmt.allocPrint(a, "{{{s}}}", .{body}), .{}), "k").?;
+            var out: std.ArrayList(u8) = .empty;
+            const rows = if (got == .array) got else field(got, "rows").?;
+            for (rows.array.items) |row| try out.appendSlice(a, strField(row, "id").?);
+            if (got == .object) {
+                next.* = strField(got, "next_cursor").?;
+                if (next.len > 0) try out.append(a, '>');
+            }
+            return out.items;
+        }
+    }.f;
+    var next: []const u8 = "";
+    const by_due = "{\"kind\":\"page\",\"key\":\"k\",\"table\":\"task\",\"order\":\"due\",\"desc\":true,\"limit\":2,\"after\":\"";
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "{\"kind\":\"find\",\"key\":\"k\",\"table\":\"task\",\"field\":\"owner\",\"value\":\"ann\"}", "", "abd" },
+        .{ "{\"kind\":\"find_caller\",\"key\":\"k\",\"table\":\"task\",\"field\":\"owner\"}", "bob", "c" },
+        .{ "{\"kind\":\"find_caller\",\"key\":\"k\",\"table\":\"task\",\"field\":\"owner\"}", "", "" },
+        .{ "{\"kind\":\"all\",\"key\":\"k\",\"table\":\"task\"}", "", "abcd" },
+        .{ "{\"kind\":\"find\",\"key\":\"k\",\"table\":\"task\",\"field\":\"o\\\"r\",\"value\":\"ann\"}", "", "a query names a table or field that cannot exist" },
+        .{ by_due ++ "\",\"where\":[{\"field\":\"owner\",\"compare\":\"any\",\"value\":null}]}", "", "bc>" },
+        .{ by_due ++ "\",\"where\":[{\"field\":\"owner\",\"compare\":\"caller\",\"value\":null},{\"field\":\"due\",\"compare\":\"lt\",\"value\":9}]}", "ann", "a" },
+        .{ by_due ++ "\",\"where\":[{\"field\":\"owner\",\"compare\":\"caller\",\"value\":null}]}", "", "" },
+        .{ by_due ++ "\",\"where\":[{\"field\":\"owner\",\"compare\":\"eq\",\"value\":[1]}]}", "", "a query compares with a record or a list" },
+        .{ by_due ++ "zz\",\"where\":[]}", "", "Invalid cursor" },
+        // Last, for the cursor below.
+        .{ by_due ++ "\",\"where\":[{\"field\":\"owner\",\"compare\":\"eq\",\"value\":\"ann\"}]}", "", "ba>" },
+    }) |c| try testing.expectEqualStrings(c[2], try run_(arena, &tx, c[0], c[1], &next));
+    const second = try std.mem.concat(arena, u8, &.{ by_due, next, "\",\"where\":[{\"field\":\"owner\",\"compare\":\"eq\",\"value\":\"ann\"}]}" });
+    try testing.expectEqualStrings("d", try run_(arena, &tx, second, "", &next));
+}
+
+test "indexes: ops' declarations joined by table" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var all: std.ArrayList(host.queries.TableIndexes) = .empty;
+    try addIndex(arena, &all, "a", &.{"x"});
+    try addIndex(arena, &all, "b", &.{"x"});
+    try addIndex(arena, &all, "a", &.{ "x", "y" });
+    try addIndex(arena, &all, "a", &.{"x"});
+    try testing.expectEqual(@as(usize, 2), all.items.len);
+    try testing.expectEqual(@as(usize, 2), all.items[0].indexes.len);
 }
 
 test "job ops: input checked at once, then queued and run in the background" {

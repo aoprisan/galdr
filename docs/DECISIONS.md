@@ -2,6 +2,20 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: `Query.page` loads one page of a table's rows, filtered, ordered and with
+  the next cursor, and `Op.index` declares the indexes that keep it fast. bifrost is
+  pinned at `5ccedde`, which has both underneath.
+  - `Query.find` and `find_mine` used to filter the table's first 10,000 rows in the
+    host, so in a larger table they missed matches without a word (a duplicate VAT code,
+    say). The store now does the filtering; the 10,000 limits what they load.
+  - An index is declared on the op whose query needs it, like `Op.calls`, so existing
+    apps compile unchanged. Ops may repeat one; the host joins them by table.
+  - The conditions are called `filter` because `where` is a Roc keyword. A condition's
+    value is any `Str`, number or `Bool`; `eq_given` takes an optional input field.
+  - A cursor of `Query.page` is opaque text the host checks: a wrong one answers 400 at
+    `/cursor`, where `Page.of` starts over. `invoice.list` changed to it, so its old
+    cursors (the last invoice's id) answer that 400. `Page.of` stays for rows `decide`
+    filters itself.
 - 2026-12-22: bifrost is pinned at `cc52d60` (aoprisan/bifrost#28), still by commit until
   its next tag. Two things change for apps:
   - The trace, replay record, job and approval of a call made with a credential are
@@ -300,7 +314,7 @@ Newest first: date, decision, why.
   rest; `update` and `delete` lost their `version`. Load, decide and apply share one
   serialised transaction, so a live call cannot act on a stale row, and plans get
   `plan_stale` from the rows their `Tx` read. `Query.all(key, table)` loads a whole table
-  (up to the host's 10 000-row scan limit) for filters `find` cannot express.
+  (up to 10 000 rows) for filters `find` cannot express.
 - 2026-12-15: Ops declaring `money` or `irreversible` answer 501 `not_implemented` unless
   the host runs with `AGENT_CONTRACT_AUTO_APPROVE=1`: the contract's 202 approval flow
   does not exist yet (M5). The conformance suite sets the variable.

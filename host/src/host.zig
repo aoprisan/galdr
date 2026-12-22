@@ -341,6 +341,7 @@ fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, descri
     // on `options.shutdown` (SIGINT / SIGTERM in `serve`; the process exits 0).
     options.tasks = try galdr.sources.install(io, gpa, described.sources, roc_sources);
     options.memory_tables = try galdr.sources.memoryTables(arena, described.sources);
+    options.indexes = described.indexes;
     const app: bifrost_host.App = .{
         .io = io,
         .routes = galdr.install(described, roc_runtime),
