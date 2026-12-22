@@ -1,4 +1,4 @@
-app [ops, sources] { pf: platform "../../platform/main.roc" }
+app [ops, sources, migrations] { pf: platform "../../platform/main.roc" }
 
 ## A septar-shaped quote relay (docs/feeds.md section 6): a `fake-ticks` source writes
 ## each ticker's latest quote as a memory record and publishes it on the topic
@@ -12,6 +12,7 @@ app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 import pf.Op
 import pf.Source
+import pf.Migration
 import pf.Query
 import pf.Effect
 
@@ -225,6 +226,9 @@ Tick : { symbol : Str, bid : Dec, ask : Dec, last : Dec, volume : I64 }
 TickEvent : { event : Str, data ?: Tick }
 
 SinkEvent : { event : Str, topic ?: Str }
+
+migrations : List(Migration)
+migrations = []
 
 sources : List(Source)
 sources = [

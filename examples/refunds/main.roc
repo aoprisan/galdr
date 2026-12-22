@@ -1,4 +1,4 @@
-app [ops, sources] { pf: platform "../../platform/main.roc" }
+app [ops, sources, migrations] { pf: platform "../../platform/main.roc" }
 
 ## A small app for `Money` effects, kept apart from the contract's reference app (whose
 ## op list the agent-contract suite fixes): issued invoices are recorded directly and
@@ -6,6 +6,7 @@ app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 import pf.Op
 import pf.Source
+import pf.Migration
 import pf.Query
 import pf.Effect
 import pf.Id
@@ -133,3 +134,15 @@ expect Op.descriptor(op_named("invoice.refund")).contains("\"effects\":[\"write\
 
 sources : List(Source)
 sources = []
+
+## Invoices were first stored in whole euros, without a currency. `just migrate-check`
+## starts this app on such a database.
+migrations : List(Migration)
+migrations = [Migration.define({ name: "invoice-cents", table: "invoice", to: "invoice", change: euros_to_cents })]
+
+euros_to_cents : { invoice_id : Str, customer_id : Str, total_euros : U64, status : Str } -> Try(Invoice, [Delete])
+euros_to_cents = |old|
+	if old.status == "void"
+		Err(Delete)
+	else
+		Ok({ invoice_id: old.invoice_id, customer_id: old.customer_id, currency: "EUR", total_cents: old.total_euros * 100, status: old.status })

@@ -137,7 +137,11 @@ behind `Query.find`, `find_mine` and `page`, `ServeOptions.indexes` from `Op.ind
 
 ## 14. Outside calls without the store lock
 
-galdr pins `8925546` on bifrost's branch `claude/admiring-hypatia-txhtlx`: a live call
-releases the lock while a service answers and holds claims on its rows. galdr only sets
-`App.hold_lock` for the `approvals` command. Once that branch is merged, check that the
-pinned commit is on main.
+A live call releases the lock while a service answers and holds claims on its rows
+(aoprisan/bifrost#30). galdr only sets `App.hold_lock` for the `approvals` command.
+
+## 15. Migrations
+
+galdr pins `29b6076` on bifrost's branch `claude/admiring-hypatia-txhtlx`:
+`ServeOptions.migrations` and `host.migrate`. galdr supplies each change as a call to
+`roc_migrate`. Once that branch is merged, check that the pinned commit is on main.

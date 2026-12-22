@@ -96,7 +96,36 @@ pub const App = struct {
     services: []const outside.Http = &.{},
     /// The indexes the ops declare (`Op.index`), by table.
     indexes: []const host.queries.TableIndexes = &.{},
+    /// Changes to stored rows (`Migration.define`), oldest first.
+    migrations: []const MigrationInfo = &.{},
 };
+
+/// One declared migration; `change` runs in Roc.
+pub const MigrationInfo = struct { name: []const u8, table: []const u8, to: []const u8 };
+
+/// Migration name, row JSON -> `{"ok":true,"row":{...}}` (no `row`: delete it) or an error.
+pub const MigrateFn = *const fn (arena: std.mem.Allocator, name: []const u8, row: []const u8) error{OutOfMemory}![]const u8;
+
+/// The declared migrations as bifrost runs them. `infos` must outlive the result.
+pub fn migrations(arena: std.mem.Allocator, infos: []const MigrationInfo, comptime change: MigrateFn) ![]const host.migrate.Migration {
+    const run = struct {
+        fn f(ctx: ?*const anyopaque, a: std.mem.Allocator, id: []const u8, row: []const u8) anyerror!?[]const u8 {
+            const info: *const MigrationInfo = @ptrCast(@alignCast(ctx.?));
+            const r = parseReply(a, try change(a, info.name, row)) orelse return error.InvalidReply;
+            if (!r.ok) {
+                const err = field(r.value, "error") orelse .null;
+                std.log.scoped(.galdr).warn("migration \"{s}\", row \"{s}\": {s}", .{ info.name, id, strField(err, "title") orelse "failed" });
+                return error.RowRefused;
+            }
+            const new = field(r.value, "row") orelse return null;
+            if (new != .object) return error.RowIsNoRecord;
+            return try std.json.Stringify.valueAlloc(a, new, .{});
+        }
+    }.f;
+    const out = try arena.alloc(host.migrate.Migration, infos.len);
+    for (infos, out) |*i, *o| o.* = .{ .name = i.name, .table = i.table, .to = if (std.mem.eql(u8, i.table, i.to)) null else i.to, .ctx = i, .change = run };
+    return out;
+}
 
 pub const DescribeError = error{ InvalidDescribe, TooManyOps, TooManySources, OutOfMemory };
 
@@ -242,6 +271,21 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         problems = found.items;
     }
 
+    var moves: std.ArrayList(MigrationInfo) = .empty;
+    if (root.object.get("migrations")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |m| {
+            const info: MigrationInfo = .{ .name = try str(m, "name"), .table = try str(m, "table"), .to = try str(m, "to") };
+            const why: ?[]const u8 = if (info.name.len == 0 or info.table.len == 0 or info.to.len == 0)
+                "needs a name, a table and a table to write to"
+            else for (moves.items) |o| {
+                if (std.mem.eql(u8, o.name, info.name)) break "is declared twice";
+            } else null;
+            if (why) |w| problems = try std.mem.concat(gpa, []const u8, &.{ problems, &.{try std.fmt.allocPrint(gpa, "migration \"{s}\" {s} (rule migration-name)", .{ info.name, w })} });
+            try moves.append(gpa, info);
+        }
+    }
+
     var no_auto: []const []const u8 = &.{};
     if (root.object.get("no_auto_approve")) |p| {
         if (p != .array) return error.InvalidDescribe;
@@ -261,7 +305,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         try public.append(gpa, desc);
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
-    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items, .indexes = indexes.items };
+    return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items, .indexes = indexes.items, .migrations = moves.items };
 }
 
 /// Add an index to its table's; several ops may declare the same one.
@@ -1816,4 +1860,34 @@ test "accounts: credentials, loaded.caller and loaded.request, notices, revoke, 
     try testing.expectEqual(@as(u16, 200), photo.status);
     try testing.expectEqualStrings("{\"photo\":\"iVBO\"}", photo.body);
     try testing.expectEqual(@as(u16, 413), app.handle(a, .{ .method = .POST, .path = "/photo", .body = "12345" }).status);
+}
+
+test "migrations: declared, run through Roc's answers, refused by name or by row" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const app = try parseDescribe(arena, "{\"ops\":[],\"migrations\":[{\"name\":\"m\",\"table\":\"t\",\"to\":\"u\"},{\"name\":\"m\",\"table\":\"t\",\"to\":\"t\"}]}");
+    try testing.expectEqual(@as(usize, 1), app.problems.len);
+    try testing.expectEqualStrings("migration \"m\" is declared twice (rule migration-name)", app.problems[0]);
+
+    const roc = struct {
+        fn f(_: std.mem.Allocator, _: []const u8, row: []const u8) error{OutOfMemory}![]const u8 {
+            if (std.mem.eql(u8, row, "{}")) return "{\"ok\":true}";
+            if (std.mem.eql(u8, row, "{\"bad\":1}")) return "{\"ok\":false,\"error\":{\"title\":\"no\"}}";
+            return "{\"ok\":true,\"row\":{\"b\":2}}";
+        }
+    }.f;
+    const list = (try migrations(arena, app.migrations, roc))[0..1];
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    try store.put("t", "1", "{\"a\":1}");
+    try store.put("t", "2", "{}");
+    try store.put("t", "3", "{\"bad\":1}");
+    const no = try host.migrate.run(&store, testing.allocator, arena, list, 1, false);
+    try testing.expect(std.mem.indexOf(u8, no.refused, "\"3\": RowRefused") != null);
+    try store.put("t", "3", "{}");
+    const yes = try host.migrate.run(&store, testing.allocator, arena, list, 1, false);
+    try testing.expectEqual(@as(usize, 2), yes.applied[0].deleted);
+    var tx: host.Tx = .{ .store = &store, .arena = arena, .mode = .plan, .op = "", .id_seed = "" };
+    try testing.expectEqualStrings("{\"b\":2}", (try tx.get("u", "1")).?);
 }

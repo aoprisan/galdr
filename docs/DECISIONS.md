@@ -2,6 +2,12 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: Migrations (`Migration.define`, `docs/migrations.md`): a pure function from an
+  old row to a new one, run by bifrost before the server starts, through a sixth entrypoint
+  `roc_migrate`. Its order across tables matters, so it is one list the app exports, and not
+  part of an op. **Breaking:** an app must now export `migrations` (`[]` for none) and name it
+  in its `app` header. `roc_platform_abi.zig` got the new entrypoint by hand, in the form
+  `just glue` gives the others, because no Roc source checkout was at hand.
 - 2026-12-22: Other requests go on while an outside service answers (bifrost pinned at
   `8925546`, whose decisions and `docs/bench.md` give the reasons and numbers). `load` and
   `decide` run again after each answer, which pure functions allow; the service is still

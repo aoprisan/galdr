@@ -1,4 +1,4 @@
-app [ops, sources] { pf: platform "../../platform/main.roc" }
+app [ops, sources, migrations] { pf: platform "../../platform/main.roc" }
 
 ## A small app for accounts, kept apart from the contract's reference app: members join
 ## and get a bearer credential, read themselves through it, hear the server on the live
@@ -7,6 +7,7 @@ app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 import pf.Op
 import pf.Source
+import pf.Migration
 import pf.Query
 import pf.Effect
 import pf.Check
@@ -158,3 +159,6 @@ expect Op.descriptor(op_named("member.me")).contains("\"auth\":\"required\"")
 
 sources : List(Source)
 sources = []
+
+migrations : List(Migration)
+migrations = []

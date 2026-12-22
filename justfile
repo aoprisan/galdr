@@ -32,6 +32,7 @@ test: check
     just approvals-check 18079
     roc build examples/refunds/main.roc --output=refunds
     just refunds-check 18078
+    just migrate-check 18073
     roc build examples/accounts/main.roc --output=accounts
     just accounts-check 18077
     roc build examples/quotes/main.roc --output=quotes
@@ -137,6 +138,11 @@ refunds-check port:
     ./refunds replay "$dir/refund.json" | grep -q '^same ' || fail "the refund does not replay"
     echo "refunds-check: plan, gate, approval, one payment, trace and replay ok"
 
+# Migrations end to end (examples/refunds, built as ./refunds): a database of the first
+# version, a row that does not fit, a dry run, and the start that migrates.
+migrate-check port:
+    python3 tests/migrate_check.py ./refunds {{port}}
+
 # Accounts, request context, raw bodies and the live channel end to end
 # (examples/accounts, built as ./accounts; tests/accounts_live.py), on both transports,
 # then a join replays from its recorded credential.
@@ -222,7 +228,7 @@ bundle dir=".zig-cache/release-platform" version="0.4.0":
     rm -rf "$cache" && mkdir -p "$cache" && tar --zstd -xf "$archive" -C "$cache"
     app=$(mktemp -d); trap 'rm -rf "$app"' EXIT
     url="https://github.com/aoprisan/galdr/releases/download/v{{version}}/$name.tar.zst"
-    sed "1s|.*|app [ops] { pf: platform \"$url\" }|" examples/invoicing/main.roc > "$app/main.roc"
+    sed "1s|.*|app [ops, sources, migrations] { pf: platform \"$url\" }|" examples/invoicing/main.roc > "$app/main.roc"
     roc build "$app/main.roc" --output="$app/invoicing"
     roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
     "$app/invoicing" --check-host

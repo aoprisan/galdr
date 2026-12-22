@@ -1,4 +1,4 @@
-app [ops, sources] { pf: platform "../../platform/main.roc" }
+app [ops, sources, migrations] { pf: platform "../../platform/main.roc" }
 
 ## A small app for real outside services (docs/services.md): an order is paid through a
 ## payment provider and, only if the charge went through, a receipt goes to the customer
@@ -6,6 +6,7 @@ app [ops, sources] { pf: platform "../../platform/main.roc" }
 
 import pf.Op
 import pf.Source
+import pf.Migration
 import pf.Service
 import pf.Query
 import pf.Effect
@@ -150,3 +151,6 @@ expect pay(",\"external\":{\"pay_charge\":{\"Ok\":{\"id\":\"ch_1\"}},\"receipt\"
 
 sources : List(Source)
 sources = []
+
+migrations : List(Migration)
+migrations = []

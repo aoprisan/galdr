@@ -8,8 +8,8 @@
         // next tag: jobs finish after a restart, `Store.afterCrash`, private traces, a
         // retry window, queries and indexes (docs/DECISIONS.md).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#8925546f47da347f5268d52cf3e8ec26a31a3cda",
-            .hash = "bifrost-0.9.0-IQych930CwCH6tfqIjARTgbbwAhsPVPJD9DkOaRrvCUi",
+            .url = "git+https://github.com/aoprisan/bifrost#29b6076e96987ab6480c56b012c48999711aee83",
+            .hash = "bifrost-0.9.0-IQych9NSDAAgLynWe_Og8p30YU3mL8UOHlPx6AoPUjmS",
         },
         // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
         // 0.17.1, which its tests need; the library builds on 0.17.0 as well.
