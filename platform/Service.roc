@@ -13,14 +13,15 @@ import JsonText
 ## `Try(body, { status : U16, body : Str })`: `Ok` with the JSON body of a 2xx, `Err`
 ## when the service refused (any other status, e.g. a declined card). No answer, a
 ## timeout, or a 408, 425, 429 or 5xx never reaches `decide`: the call fails with a
-## retryable 500 and nothing is applied.
+## retryable 500 and nothing is applied (`Service.answer_failures` changes that).
 Service := {
 	name : Str,
 	method : Str,
 	url : Str,
 	planned : Str,
 	headers : List(Str),
-	form : Bool,
+	encoding : Str,
+	answers_failures : Bool,
 	key_header : Str,
 	timeout_ms : U64,
 	renames : List({ field : Str, json_name : Str }),
@@ -46,7 +47,8 @@ Service := {
 		url,
 		planned: Json.to_str(planned),
 		headers: [],
-		form: Bool.False,
+		encoding: "json",
+		answers_failures: Bool.False,
 		key_header: "Idempotency-Key",
 		timeout_ms: 10000,
 		renames: [],
@@ -73,7 +75,46 @@ Service := {
 	## Send the body as `application/x-www-form-urlencoded` instead of JSON. The
 	## request's members must be strings, numbers or booleans.
 	form : Service -> Service
-	form = |s| { ..s, form: Bool.True }
+	form = |s| { ..s, encoding: "form" }
+
+	## Send the body as `multipart/form-data`, for a service that takes files. A member
+	## that is a record `{ file_name : Str, content_type : Str, base64 : Str }` is a file
+	## part with those bytes; every other one must be a string, a number or a boolean.
+	multipart : Service -> Service
+	multipart = |s| { ..s, encoding: "multipart" }
+
+	## Send a secret in the URL's query, for a service that takes its key there:
+	## `Service.secret_query(s, "api-key", "PLANTS_KEY")` adds `api-key=<secret>`, with
+	## the secret read from environment variable `PLANTS_KEY`. Prefer a header where the
+	## service takes one: URLs end up in the logs of whatever is on the way.
+	secret_query : Service, Str, Str -> Service
+	secret_query = |s, parameter, variable| with_header(s, parameter, "query", variable, "")
+
+	## Give `decide` the service's failures as an `Err` too, instead of failing the call:
+	## 408, 425, 429 and 5xx with their status, and status 0 (`body` says why) when there
+	## was no answer. The op then decides what a failure means, and nobody retries for it.
+	## For lookups; not for a service that acts, which may have acted before it failed.
+	answer_failures : Service -> Service
+	answer_failures = |s| { ..s, answers_failures: Bool.True }
+
+	## The country an address is in, looked up by the host itself in the ranges that
+	## `GALDR_GEOIP` names (docs/services.md). List it with `Op.calls` and call it with
+	## `Effect.external("geoip.country", { ip })`; `loaded.external.geoip_country` is
+	## `Ok({ country : Str })`: two capital letters, or "" when the address is in no range
+	## or there is no file.
+	geoip : Service
+	geoip = {
+		name: "geoip.country",
+		method: "GET",
+		url: "galdr:geoip",
+		planned: "{\"country\":\"\"}",
+		headers: [],
+		encoding: "json",
+		answers_failures: Bool.False,
+		key_header: "Idempotency-Key",
+		timeout_ms: 10000,
+		renames: [],
+	}
 
 	## The header that carries the call's idempotency key, `Idempotency-Key` by default.
 	## The key is the same for every retry of a call, so a service that honours it acts
@@ -105,7 +146,8 @@ Service := {
 			("url", JsonText.str(s.url)),
 			("planned", s.planned),
 			("headers", JsonText.array(s.headers)),
-			("form", if (s.form) "true" else "false"),
+			("encoding", JsonText.str(s.encoding)),
+			("answers_failures", if (s.answers_failures) "true" else "false"),
 			("key_header", JsonText.str(s.key_header)),
 			("timeout_ms", s.timeout_ms.to_str()),
 			("renames", JsonText.array(s.renames.map(JsonText.rename))),
@@ -134,7 +176,10 @@ expect Service.to_json(Service.rename(test_mail, "message_id", "MessageID")).end
 
 test_mail = Service.http("mail.send", Post, "https://mail.example/send", { id: "planned" })
 
-expect Service.to_json(test_mail) == "{\"name\":\"mail.send\",\"method\":\"POST\",\"url\":\"https://mail.example/send\",\"planned\":{\"id\":\"planned\"},\"headers\":[],\"form\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":10000,\"renames\":[]}"
+expect Service.to_json(test_mail) == "{\"name\":\"mail.send\",\"method\":\"POST\",\"url\":\"https://mail.example/send\",\"planned\":{\"id\":\"planned\"},\"headers\":[],\"encoding\":\"json\",\"answers_failures\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":10000,\"renames\":[]}"
 expect Service.to_json(Service.bearer(test_mail, "MAIL_TOKEN")).contains("\"headers\":[{\"name\":\"Authorization\",\"kind\":\"bearer\",\"value\":\"MAIL_TOKEN\",\"password\":\"\"}]")
 expect Service.to_json(Service.basic(test_mail, "USER", "PASS")).contains("\"kind\":\"basic\",\"value\":\"USER\",\"password\":\"PASS\"")
-expect Service.to_json(Service.form(Service.timeout_ms(test_mail, 500))).contains("\"form\":true,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":500")
+expect Service.to_json(Service.form(Service.timeout_ms(test_mail, 500))).contains("\"encoding\":\"form\",\"answers_failures\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":500")
+expect Service.to_json(Service.secret_query(test_mail, "api-key", "KEY")).contains("\"headers\":[{\"name\":\"api-key\",\"kind\":\"query\",\"value\":\"KEY\",\"password\":\"\"}]")
+expect Service.to_json(Service.answer_failures(Service.multipart(test_mail))).contains("\"encoding\":\"multipart\",\"answers_failures\":true")
+expect Service.to_json(Service.geoip).starts_with("{\"name\":\"geoip.country\",\"method\":\"GET\",\"url\":\"galdr:geoip\",\"planned\":{\"country\":\"\"}")

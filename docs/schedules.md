@@ -57,9 +57,9 @@ command, job, `Money` or `Irreversible` effect (rules `schedule-internal`,
 `<app> sim` runs scheduled ops too; a step's `after_ms` waits for them
 (`docs/simulation.md`).
 
-## `Op.admin`: only the command line calls the op
+## `Op.operator`: only the command line calls the op
 
-Something has to issue the first credential. `Op.admin(op)` takes an op off the network and
+Something has to issue the first credential. `Op.operator(op)` takes an op off the network and
 out of every document; the operator calls it on the server's machine:
 
 ```sh
@@ -68,5 +68,5 @@ GALDR_DB=game.db ./economy call world.open '{"treasury_cents":100000000}'
 
 `call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]` prints the envelope and exits 1 when the
 call failed. It works for every op and beside a running server. `--as` makes the call with that
-subject (`loaded.caller`). **Without `--key` the same input again is a retry**, which gets the
-first answer again; give a new key to do the thing again.
+subject (`loaded.caller`). Without `--key` every call has a new key, so the same command twice
+does the thing twice; to retry one whose answer was lost, give both the same key.

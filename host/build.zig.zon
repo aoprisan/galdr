@@ -1,12 +1,12 @@
 .{
     .name = .galdr_host,
-    .version = "0.7.0",
+    .version = "0.8.0",
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#2299f88b3fcc4ca9c44a7ab09909ad383409df3c",
-            .hash = "bifrost-0.10.0-IQychwtjDgBvf1VQwEs3ZaEY5904q-mRBQfAYelId_kZ",
+            .url = "git+https://github.com/aoprisan/bifrost#fa942b262a7a9dd4fc4c762f82da8024b8cfb7ee",
+            .hash = "bifrost-0.11.1-IQychyB9DgDJ4RD2gwqrjb6QbzTcLxUxjWNXVW4zKTmt",
         },
         // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
         // 0.17.1, which its tests need; the library builds on 0.17.0 as well.

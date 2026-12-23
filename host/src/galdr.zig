@@ -60,24 +60,24 @@ pub const OpInfo = struct {
     /// The op runs on the live channel only (`Op.live_command`, `Op.live_connect`):
     /// hidden from `/op`, MCP and discovery.
     live: ?Live = null,
+    /// Only `<app> call` runs it (`Op.operator`): it has no route in a server.
+    operator: bool = false,
     /// Which calls keep a trace (`Op.trace`); null: `GALDR_TRACE`.
     trace: ?host.TraceMode = null,
     /// The HTTP services the op may call (`Op.calls`).
     services: []const outside.Http = &.{},
     /// The server calls it once in each interval of this many nanoseconds (`Op.every`).
     every_ns: ?i64 = null,
-    /// Only `<app> call` runs it (`Op.admin`).
-    admin: bool = false,
     /// Fields called something else in JSON than in Roc (`Op.rename`). The schemas in
     /// `value` have the JSON names.
     renames: []const rename.Rename = &.{},
 
-    /// No client can call it: not part of the published contract.
-    pub fn hidden(op: OpInfo) bool {
-        return op.live != null or op.every_ns != null or op.admin;
-    }
-
     pub const Live = struct { command: []const u8, connect: bool };
+
+    /// Whether callers can see and call it: not a live-channel, scheduled or operator op.
+    pub fn public(op: *const OpInfo) bool {
+        return op.live == null and op.every_ns == null and !op.operator;
+    }
 
     fn errorInfo(op: *const OpInfo, code: []const u8) ?ErrorInfo {
         for (op.errors) |e| if (std.mem.eql(u8, e.code, code)) return e;
@@ -248,12 +248,12 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         }
     }
 
-    if (root.object.get("admin")) |list| {
+    if (root.object.get("operator")) |list| {
         if (list != .array) return error.InvalidDescribe;
         for (list.array.items) |v| {
             if (v != .string) return error.InvalidDescribe;
             for (ops) |*o| if (std.mem.eql(u8, o.name, v.string)) {
-                o.admin = true;
+                o.operator = true;
             };
         }
     }
@@ -333,12 +333,12 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         no_auto = out;
     }
 
-    // Ops no client can call are not in the published contract.
+    // Live-channel, scheduled and operator ops are not in the published contract.
     var public: std.ArrayList(host.Descriptor) = .empty;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     aw.writer.writeAll("[") catch return error.OutOfMemory;
     for (ops, descs) |op, desc| {
-        if (op.hidden()) continue;
+        if (!op.public()) continue;
         if (public.items.len > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
         try public.append(gpa, desc);
@@ -547,19 +547,21 @@ fn arr(v: std.json.Value, key: []const u8) DescribeError![]const std.json.Value 
 
 var route_table: [max_ops + 1]host.Route = undefined;
 
-/// Who the routes of `install` are for: the clients of a server, or whoever runs
-/// `<app> call`, who also gets the `Op.admin` ops.
-pub const Audience = enum { clients, operator };
+/// Install the op table and runtime, and return a route for every op a server serves:
+/// all but the operator ops. Call once before serving (not thread-safe); the routes read
+/// the installed table.
+pub fn install(app: App, runtime: Runtime) []const host.Route {
+    return installFor(app, runtime, .serve);
+}
 
-/// Install the op table and runtime, and return one route per op. Call once before
-/// serving (not thread-safe); the routes read the installed table.
-pub fn install(app: App, runtime: Runtime, audience: Audience) []const host.Route {
+/// `install` for `<app> call` (`operate`: the operator ops too) and for replays.
+pub fn installFor(app: App, runtime: Runtime, purpose: enum { serve, operate }) []const host.Route {
     g_ops = app.ops;
     g_runtime = runtime;
     outside.install(app.services);
     var n: usize = 0;
     for (app.ops, 0..) |op, i| {
-        if (op.admin and audience == .clients) continue;
+        if (op.operator and purpose == .serve) continue;
         route_table[n] = .{
             .name = op.name,
             .call = trampolines[i],
@@ -604,7 +606,7 @@ const trampolines = blk: {
 /// compared with the recorded one. Run it on a deterministic `io` (`host.Sim`) so plan
 /// tokens and expiry are reproducible; they are not part of the decision anyway.
 pub fn replay(io: std.Io, app: App, runtime: Runtime, arena: std.mem.Allocator, record_json: []const u8) !host.Replayed {
-    return host.replay(io, install(app, runtime, .operator), arena, record_json);
+    return host.replay(io, installFor(app, runtime, .operate), arena, record_json);
 }
 
 /// One call: never fails; every failure is a Problem.
@@ -721,6 +723,10 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.StoreFailed,
             };
+            if (c.tx.calls.items.len > 0) {
+                const made_call = &c.tx.calls.items[c.tx.calls.items.len - 1];
+                made_call.request = try tracedRequest(arena, made_call.request);
+            }
             if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
             writeJsonStr(&ew.writer, call.key) catch return error.OutOfMemory;
             ew.writer.print(":{s}", .{response}) catch return error.OutOfMemory;
@@ -1129,6 +1135,15 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
 /// `key`: the call's member of `loaded.external`.
 const ExternalCall = struct { service: []const u8, key: []const u8, request: []const u8, money: bool, builtin: bool = false, subject: []const u8 = "" };
 
+/// What a trace keeps of a request to a service: a big one (an upload) as its size and hash,
+/// as bifrost keeps big inputs. Nothing reads it back: a replay uses the recorded answers.
+fn tracedRequest(arena: std.mem.Allocator, request: []const u8) ![]const u8 {
+    if (request.len <= host.App.trace_input_max) return request;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(request, &digest, .{});
+    return std.fmt.allocPrint(arena, "{{\"_elided\":{{\"bytes\":{d},\"sha256\":\"{x}\"}}}}", .{ request.len, digest });
+}
+
 /// The outside calls of a decision, in order, with each request as JSON text: each
 /// `external` effect, and each `money` effect as a call to `outside.money_service` with
 /// `{amount_cents, currency, to}`.
@@ -1469,7 +1484,7 @@ const Harness = struct {
         g_fixed_now = "2026-12-15T12:00:00Z";
         h.app = .{
             .io = testing.io,
-            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, .clients),
+            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
             .store = &h.store,
             .auto_approve = auto_approve,
             .externals = externals,
@@ -1543,9 +1558,32 @@ test "parseDescribe reads cost and the ops that never auto-approve" {
     try testing.expectEqual(@as(u32, 0), app.ops[1].cost);
     try testing.expectEqual(@as(usize, 1), app.no_auto_approve.len);
     try testing.expectEqualStrings("t.del", app.no_auto_approve[0]);
-    const routes = install(app, .{ .load = fake.load, .decide = fake.decide }, .clients);
+    const routes = install(app, .{ .load = fake.load, .decide = fake.decide });
     try testing.expectEqual(@as(u32, 10), routes[0].cost);
     try testing.expectError(error.InvalidDescribe, parseDescribe(a, "{\"ops\":[{\"name\":\"t\",\"doc\":\"\",\"input_schema\":{},\"output_schema\":{},\"effects\":[],\"idempotency\":\"none\",\"errors\":[],\"cost\":-1}]}"));
+}
+
+test "operator ops: called by the operator, not served, not in discovery" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const json = try std.mem.concat(a, u8, &.{ fake_describe[0 .. fake_describe.len - 1], ",\"operator\":[\"t.put\"]}" });
+    const app = try parseDescribe(a, json);
+    try testing.expect(app.ops[0].operator and !app.ops[1].operator);
+    try testing.expectEqual(app.ops.len - 1, app.descriptors.len);
+    try testing.expect(std.mem.indexOf(u8, app.ops_index, "\"name\":\"t.put\"") == null);
+    const runtime: Runtime = .{ .load = fake.load, .decide = fake.decide };
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    const req: host.Request = .{ .method = .POST, .path = "/op/t.put", .body = "{\"id\":\"a\",\"name\":\"Ann\"}", .idempotency_key = "k" };
+    const served: host.App = .{ .io = testing.io, .routes = install(app, runtime), .store = &store };
+    try testing.expectEqual(app.ops.len - 1, served.routes.len);
+    try testing.expectEqual(@as(u16, 404), served.handle(a, req).status);
+    // Each route still runs its own op.
+    const found = served.handle(a, .{ .method = .POST, .path = "/op/t.find", .body = "{\"name\":\"Ann\"}" });
+    try testing.expectEqual(@as(u16, 200), found.status);
+    const operated: host.App = .{ .io = testing.io, .routes = installFor(app, runtime, .operate), .store = &store, .hold_lock = true };
+    try testing.expectEqual(@as(u16, 200), operated.handle(a, req).status);
 }
 
 test "errors: 428, invalid_input with path, domain error with next, unknown op" {
@@ -1598,6 +1636,18 @@ test "live call writes; find reads them; replay is idempotent" {
     try testing.expectEqual(@as(usize, 1), rows.len);
     try testing.expectEqualStrings("x", strField(rows[0], "id").?);
     try testing.expectEqual(@as(usize, 0), field(field((try h.post("/op/t.find", "", null, "{\"name\":\"b\"}")).v, "data").?, "rows").?.array.items.len);
+}
+
+test "a big request to a service is traced as its size and hash" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("{\"a\":1}", try tracedRequest(arena, "{\"a\":1}"));
+    const photo = try arena.alloc(u8, host.App.trace_input_max + 1);
+    @memset(photo, 'x');
+    const kept = try tracedRequest(arena, photo);
+    try testing.expect(std.mem.startsWith(u8, kept, "{\"_elided\":{\"bytes\":65537,\"sha256\":\""));
+    try testing.expect(kept.len < 128);
 }
 
 test "external: two-phase decide; plans call nothing; retries answer the same id" {
@@ -1858,25 +1908,17 @@ test "queries: what is due, what an earlier query names, and sums" {
     try testing.expectEqualStrings("\"k\":[{\"rows\":2500,\"n\":3123750}],", aw.written());
 }
 
-test "scheduled and admin ops are nobody's to call; the operator's table has the admin ops" {
+test "scheduled ops are nobody's to call, and published nowhere" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const describe = try std.mem.replaceOwned(u8, a, fake_describe, "\"problems\":[]", "\"problems\":[],\"every\":[{\"op\":\"t.sneaky\",\"every_ms\":1000}],\"admin\":[\"t.put\"]");
-    const app = try parseDescribe(a, describe);
-    try testing.expect(std.mem.indexOf(u8, app.ops_index, "t.sneaky") == null and std.mem.indexOf(u8, app.ops_index, "\"name\":\"t.put\"") == null);
-    const rt: Runtime = .{ .load = fake.load, .decide = fake.decide };
-    for ([_]Audience{ .clients, .operator }, [_]u16{ 404, 200 }) |who, status| {
-        var store = try host.Store.open(":memory:");
-        defer store.close();
-        const served: host.App = .{ .io = testing.io, .routes = install(app, rt, who), .store = &store };
-        try testing.expectEqual(status, served.handle(a, .{ .method = .POST, .path = "/op/t.put", .body = "{\"id\":\"x\",\"name\":\"n\"}", .idempotency_key = "k" }).status);
-        try testing.expectEqual(@as(u16, 404), served.handle(a, .{ .method = .POST, .path = "/op/t.sneaky", .body = "{}" }).status);
-        const every = for (served.routes) |r| {
-            if (r.every_ns) |ns| break ns;
-        } else 0;
-        try testing.expectEqual(@as(i64, std.time.ns_per_s), every);
-    }
+    const app = try parseDescribe(a, try std.mem.concat(a, u8, &.{ fake_describe[0 .. fake_describe.len - 1], ",\"every\":[{\"op\":\"t.put\",\"every_ms\":1000}]}" }));
+    try testing.expect(std.mem.indexOf(u8, app.ops_index, "\"name\":\"t.put\"") == null);
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    const served: host.App = .{ .io = testing.io, .routes = install(app, .{ .load = fake.load, .decide = fake.decide }), .store = &store };
+    try testing.expectEqual(@as(?i64, std.time.ns_per_s), served.routes[0].every_ns);
+    try testing.expectEqual(@as(u16, 404), served.handle(a, .{ .method = .POST, .path = "/op/t.put", .body = "{\"id\":\"x\",\"name\":\"n\"}", .idempotency_key = "k" }).status);
 }
 
 test "indexes: ops' declarations joined by table" {
@@ -1997,7 +2039,7 @@ test "REST routes: bound from roc_describe and served by bifrost_host" {
     defer g_fixed_now = null;
     const app: host.App = .{
         .io = testing.io,
-        .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, .clients),
+        .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
         .store = &store,
         .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
     };
@@ -2136,7 +2178,7 @@ test "accounts: credentials, loaded.caller and loaded.request, notices, revoke, 
     defer g_fixed_now = null;
     const app: host.App = .{
         .io = testing.io,
-        .routes = install(described, .{ .load = acct.load, .decide = acct.decide }, .clients),
+        .routes = install(described, .{ .load = acct.load, .decide = acct.decide }),
         .store = &store,
         .context_headers = &.{"cf-ipcountry"},
         .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },

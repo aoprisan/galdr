@@ -13,6 +13,7 @@ Op := {
 	name : Str,
 	descriptor : Str,
 	no_auto_approve : Bool,
+	operator : Bool,
 	gated : Bool,
 	problems : List(Str),
 	next_ops : List(Str),
@@ -22,7 +23,6 @@ Op := {
 	read_only : Bool,
 	trace : Str,
 	every_ms : U64,
-	admin : Bool,
 	calls : List(Service),
 	calls_out : Bool,
 	indexes : List({ table : Str, fields : List(Str) }),
@@ -41,7 +41,8 @@ Op := {
 	## - `checks`: rules on the parsed input a type cannot state (`Check`); the first
 	##   failure is a 400 `invalid_input` before any query runs.
 	## - `load`: the queries to run for an input; results arrive in `decide`'s `loaded`,
-	##   with `now` (RFC 3339) and `idempotency_key` added by the host.
+	##   with `now` (RFC 3339, whole seconds), `now_ms` (the same instant in
+	##   milliseconds since 1970, an `I64`) and `idempotency_key` added by the host.
 	## - `errors`: every domain error `decide` can return.
 	## - `next`: per error, ops that help fix it.
 	define = |decl| {
@@ -93,6 +94,7 @@ Op := {
 			name: decl.name,
 			descriptor: descriptor_json,
 			no_auto_approve: Bool.False,
+			operator: Bool.False,
 			gated: effects.any(|e| e == "money" or e == "irreversible"),
 			problems,
 			next_ops: next.map(|n| n.op),
@@ -102,7 +104,6 @@ Op := {
 			read_only: !writes,
 			trace: "",
 			every_ms: 0,
-			admin: Bool.False,
 			calls: [],
 			indexes: [],
 			renames: [],
@@ -163,6 +164,17 @@ Op := {
 	is_no_auto_approve : Op -> Bool
 	is_no_auto_approve = |op| op.no_auto_approve
 
+	## Keep the op for whoever runs the server: nobody can call it over HTTP or MCP, no
+	## discovery document lists it, and `<app> call NAME [JSON | @FILE] [--key KEY]` runs
+	## it on `GALDR_DB`, also while the server runs. For settings, loading data and
+	## repairs. It has no `Op.http` and no live channel (rule operator-only).
+	operator : Op -> Op
+	operator = |op| { ..op, operator: Bool.True }
+
+	## Ops that `operator` marked (host-only; not part of the descriptor).
+	is_operator : Op -> Bool
+	is_operator = |op| op.operator
+
 	## `op` with `"key": json` appended to its descriptor.
 	with_field : Op, Str, Str -> Op
 	with_field = |op, key, json| { ..op, descriptor: "${op.descriptor.drop_suffix("}")},${JsonText.str(key)}:${json}}" }
@@ -192,8 +204,7 @@ Op := {
 	http_key_optional = |op| with_http(op, |h| { ..h, key_optional: Bool.True })
 
 	## The status a domain error gets on the route (it is 422 otherwise):
-	## `Op.http_error(op, InvoiceNotFound, 404)`. 400 to 499 except 401, 403, 407, 428
-	## and 429, or 500 to 599.
+	## `Op.http_error(op, InvoiceNotFound, 404)`. Any from 400 to 599.
 	http_error = |op, err, status| {
 		code = JsonText.snake_case(JsonText.tag(Json.to_str(err)).name)
 		with_http(op, |h| { ..h, errors: h.errors.append({ code, status }) })
@@ -307,17 +318,6 @@ Op := {
 			Err(None)
 		else
 			Ok(JsonText.object([("op", JsonText.str(op.name)), ("every_ms", op.every_ms.to_str())]))
-
-	## Only whoever has the database can call the op: `<app> call <op> '<input>'`, with a
-	## server running or not. For opening a new installation, issuing the first
-	## credential, or repairs. Not served, and in no document (rule admin-not-served: no
-	## route, no `Op.auth`).
-	admin : Op -> Op
-	admin = |op| { ..op, admin: Bool.True }
-
-	## Ops that `admin` marked.
-	is_admin : Op -> Bool
-	is_admin = |op| op.admin
 
 	## The outside services the op may call (`Service.http`, docs/services.md):
 	## `Op.calls(op, [mail])`. `decide` then returns `Effect.external("mail.send", ...)`
@@ -447,6 +447,13 @@ Op := {
 			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
 		)
 		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty() or !op.http.body.is_empty() or op.http.max_body != 0)).map(|op| "${op.name}: http_status, http_location, http_key_optional, http_error, http_body and http_max_body need Op.http first")
+		operators = ops.keep_if(is_operator)
+		operator_problems = operators.keep_if(|op| is_live(op) or !op.http.method.is_empty())
+			.map(|op| "${op.name}: an operator op is reached only with `<app> call`; drop Op.http, Op.live_command and Op.live_connect (rule operator-only)")
+		hidden_next = ops.fold(
+			[],
+			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| operators.map(name).contains(n)).map(|n| "${op.name}: next names ${n}, which callers cannot reach (rule operator-only)")),
+		)
 		live = ops.keep_if(is_live)
 		live_problems = live.fold(
 			[],
@@ -461,31 +468,27 @@ Op := {
 		)
 		commands = live.map(|op| op.live.command).keep_if(|c| !c.is_empty())
 		live_dupes = commands.keep_if(|c| commands.keep_if(|d| d == c).len() > 1).map(|c| "live command ${c}: named by more than one op")
-		alone = ops.fold([], |acc, op| List.concat(acc, not_served_problems(op)))
+		alone = ops.fold([], |acc, op| List.concat(acc, schedule_problems(op)))
 		connects = live.keep_if(|op| op.live.connect)
 		connect_dupes = if connects.len() > 1 ["live_connect: more than one op (${Str.join_with(connects.map(|op| op.name), ", ")})"] else []
-		[own, dupes, unknown, unbound, live_problems, live_dupes, connect_dupes, alone].fold([], List.concat)
+		[own, dupes, unknown, unbound, operator_problems, hidden_next, live_problems, live_dupes, connect_dupes, alone].fold([], List.concat)
 	}
 }
 
-## What an op the server calls (`Op.every`) or only the command line does (`Op.admin`)
-## cannot have.
-not_served_problems : Op -> List(Str)
-not_served_problems = |op| {
-	scheduled = op.every_ms != 0
-	if !scheduled and !op.admin {
+## What an op that the server calls (`Op.every`) cannot have.
+schedule_problems : Op -> List(Str)
+schedule_problems = |op|
+	if op.every_ms == 0 {
 		[]
 	} else {
-		(what, rule) = if scheduled ("a scheduled op is called by the server alone", "schedule-internal") else ("an admin op is called from the command line alone", "admin-not-served")
 		[
-			if scheduled and op.admin ["${op.name}: Op.every and Op.admin exclude each other (rule schedule-internal)"] else [],
-			if !op.http.method.is_empty() or op.descriptor.contains(",\"auth\":\"") or !op.live.command.is_empty() or op.live.connect ["${op.name}: ${what}; drop Op.http, Op.auth and the live channel (rule ${rule})"] else [],
-			if scheduled and (op.gated or op.descriptor.contains(",\"job\":true")) ["${op.name}: nobody waits for a scheduled op, so it is no job and has no Money or Irreversible effect (rule schedule-internal)"] else [],
-			if scheduled and op.every_ms < 100 ["${op.name}: Op.every takes 100 milliseconds or more (rule schedule-interval)"] else [],
-			if scheduled and !(op.load)("{}").starts_with("{\"ok\":true") ["${op.name}: the server calls a scheduled op with {}; make every input field optional (rule schedule-input)"] else [],
+			if op.operator ["${op.name}: Op.every and Op.operator exclude each other (rule schedule-internal)"] else [],
+			if !op.http.method.is_empty() or op.descriptor.contains(",\"auth\":\"") or !op.live.command.is_empty() or op.live.connect ["${op.name}: a scheduled op is called by the server alone; drop Op.http, Op.auth and the live channel (rule schedule-internal)"] else [],
+			if op.gated or op.descriptor.contains(",\"job\":true") ["${op.name}: nobody waits for a scheduled op, so it is no job and has no Money or Irreversible effect (rule schedule-internal)"] else [],
+			if op.every_ms < 100 ["${op.name}: Op.every takes 100 milliseconds or more (rule schedule-interval)"] else [],
+			if !(op.load)("{}").starts_with("{\"ok\":true") ["${op.name}: the server calls a scheduled op with {}; make every input field optional (rule schedule-input)"] else [],
 		].fold([], List.concat)
 	}
-}
 
 no_http = { method: "", path: "", status: 0, location: "", key_optional: Bool.False, errors: [], body: "", body_field: "", max_body: 0 }
 
@@ -577,6 +580,9 @@ expect Op.is_no_auto_approve(Op.no_auto_approve(test_op("thing.drop", [Write, Ir
 expect !Op.is_no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))
 expect Op.check([Op.no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))]) == []
 expect Op.check([Op.no_auto_approve(test_op("thing.put", [Write], KeyRequired, []))]) == ["thing.put: no_auto_approve needs a Money or Irreversible effect"]
+expect Op.check([Op.operator(test_op("thing.load", [Write], KeyRequired, []))]) == []
+expect Op.check([Op.http(Op.operator(test_op("thing.load", [Write], KeyRequired, [])), Post, "/things")]) == ["thing.load: an operator op is reached only with `<app> call`; drop Op.http, Op.live_command and Op.live_connect (rule operator-only)"]
+expect Op.check([Op.operator(test_op("thing.load", [Read], None, [])), test_op("thing.get", [Read], None, [{ error: Gone, op: "thing.load", why: "load it" }])]) == ["thing.get: next names thing.load, which callers cannot reach (rule operator-only)"]
 expect Op.check([test_op("thing.put", [Write], None, [])]) == ["thing.put: an op with a non-read effect needs idempotency: KeyRequired"]
 
 expect Op.check([test_op("thing.get", [Read], KeyRequired, [])]) == ["thing.get: a read-only op takes idempotency: None"]
@@ -635,8 +641,7 @@ expect {
 	and Op.check([Op.every(tick, 99)]) == ["thing.sweep: Op.every takes 100 milliseconds or more (rule schedule-interval)"]
 	and Op.check([Op.every(Op.http(tick, Post, "/sweep"), 100)]) == ["thing.sweep: a scheduled op is called by the server alone; drop Op.http, Op.auth and the live channel (rule schedule-internal)"]
 	and Op.check([Op.every(Op.job(tick), 100)]) == ["thing.sweep: nobody waits for a scheduled op, so it is no job and has no Money or Irreversible effect (rule schedule-internal)"]
-	and Op.check([Op.admin(tick)]) == []
-	and Op.check([Op.admin(Op.auth(tick, Required))]) == ["thing.sweep: an admin op is called from the command line alone; drop Op.http, Op.auth and the live channel (rule admin-not-served)"]
+	and Op.check([Op.every(Op.operator(tick), 100)]) == ["thing.sweep: Op.every and Op.operator exclude each other (rule schedule-internal)"]
 }
 expect Op.check([Op.every(test_op("thing.get", [Read], None, []), 1000)]) == ["thing.get: the server calls a scheduled op with {}; make every input field optional (rule schedule-input)"]
 expect Op.check([Op.calls(test_op("thing.get", [Read], None, []), [Service.http("a.b", Get, "https://a.example/", {})])]) == ["thing.get: Op.calls needs an External or Money effect (rule service-effects)"]

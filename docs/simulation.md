@@ -40,7 +40,7 @@ nothing to write for it:
 ```
 
 `setup` is a list of steps an operator makes before the server starts, as `<app> call` does;
-admin ops (`Op.admin`) can only be called there. Every client and `finally` can use the
+operator ops (`Op.operator`) can only be called there. Every client and `finally` can use the
 answers it names with `as`; `examples/economy/sim.json` gets its keys so.
 
 Each client works through `steps` `rounds` times. `finally` runs once, after everyone is

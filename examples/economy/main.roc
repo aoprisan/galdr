@@ -93,7 +93,7 @@ migrations = []
 
 ops : List(Op)
 ops = [
-	Op.admin(Op.define(
+	Op.operator(Op.define(
 		{
 			name: "world.open",
 			doc: "Open the world with money in its treasury, and get the operator's and the game server's keys. On a world that is open, only makes new keys and withdraws the old ones.",

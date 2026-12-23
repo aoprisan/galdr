@@ -26,6 +26,15 @@ mail =
 		->Service.rename("text_body", "TextBody")
 		->Service.rename("message_id", "MessageID")
 
+## One that takes pictures and its key in the URL, as Pl@ntNet does. It only reads, so its
+## failures are an answer like any other.
+labels =
+	Service.http("label.read", Post, "https://labels.example/v1/read?lang=en", { text: "" })
+		->Service.multipart
+		->Service.secret_query("api-key", "LABELS_KEY")
+		->Service.timeout_ms(2000)
+		->Service.answer_failures
+
 Order : { order_id : Str, customer : Str, email : Str, total_cents : U64, status : Str, charge_id : Str, shop_data ?: Any }
 
 Decision(out, err) : Try({ output : out, effects : List(Effect) }, err)
@@ -77,7 +86,64 @@ ops = [
 		),
 		[payments, mail],
 	),
+	Op.request_context(
+		Op.calls(
+			Op.define(
+				{
+					name: "parcel.scan",
+					doc: "Read the label in a picture of a parcel (base64 JPEG), and tell which country the caller is in.",
+					effects: [External],
+					idempotency: KeyRequired,
+					checks: |input| [Check.length("/picture", input.picture, 4, 100000)],
+					load: |_input| [],
+					decide: scan_parcel,
+					errors: [Unreadable({ status: 0, why: "" })],
+					next: [],
+				},
+			),
+			[labels, Service.geoip],
+		),
+	),
+	Op.operator(
+		Op.define(
+			{
+				name: "order.settle",
+				doc: "Mark an order paid that was paid some other way.",
+				effects: [Write],
+				idempotency: KeyRequired,
+				checks: |_input| [],
+				load: |input| [Query.by_id("order", input.order_id)],
+				decide: settle_order,
+				errors: [OrderNotFound],
+				next: [],
+			},
+		),
+	),
 ]
+
+settle_order : { order_id : Str }, { order : Try(Order, [NotFound]) } -> Decision({ order_id : Str }, [OrderNotFound])
+settle_order = |_input, loaded| {
+	order = loaded.order.map_err(|_| OrderNotFound)?
+	Ok({ output: { order_id: order.order_id }, effects: [Effect.update("order", order.order_id, { status: "paid" })] })
+}
+
+ScanLoaded : { request : { client_ip : Str }, external ?: { label_read : Answer({ text : Str }), geoip_country : Answer({ country : Str }) } }
+
+scan_parcel : { picture : Str }, ScanLoaded -> Decision({ text : Str, country : Str }, [Unreadable({ status : U16, why : Str })])
+scan_parcel = |input, loaded| {
+	calls = [
+		Effect.external("label.read", { picture: { file_name: "parcel.jpg", content_type: "image/jpeg", base64: input.picture }, side: "top" }),
+		Effect.external("geoip.country", { ip: loaded.request.client_ip }),
+	]
+	match loaded.?external {
+		Err(_) => Ok({ output: { text: "", country: "" }, effects: calls })
+		Ok(answers) => {
+			label = answers.label_read.map_err(|e| Unreadable({ status: e.status, why: e.body }))?
+			country = answers.geoip_country.map_ok(|g| g.country) ?? ""
+			Ok({ output: { text: label.text, country }, effects: calls })
+		}
+	}
+}
 
 create_order : { customer : Str, email : Str, total_cents : U64, shop_data ?: Any }, { idempotency_key : Str } -> Decision({ order_id : Str }, Op.NoErrors)
 create_order = |input, loaded| {
@@ -149,6 +215,7 @@ pay : Str -> Str
 pay = |external| Op.decide(op_named("order.pay"), "{\"order_id\":\"ord_1\"}", "${unpaid}${external}}")
 
 expect Op.check(ops) == []
+expect Op.decide(op_named("parcel.scan"), "{\"picture\":\"/9j/\"}", "{\"request\":{\"client_ip\":\"1.2.3.4\"},\"external\":{\"label_read\":{\"Err\":{\"status\":0,\"body\":\"timeout\"}},\"geoip_country\":{\"Ok\":{\"country\":\"RO\"}}}}") == "{\"ok\":false,\"error\":{\"code\":\"unreadable\",\"detail\":{\"status\":0,\"why\":\"timeout\"}}}"
 expect pay("").contains("\"effects\":[{\"kind\":\"money\",\"service\":\"pay.charge\",\"request\":{\"amount\":2500,\"currency\":\"eur\",\"customer\":\"cus_1\"}}]")
 expect {
 	second = pay(",\"external\":{\"pay_charge\":{\"Ok\":{\"id\":\"ch_1\",\"livemode\":false}}}")

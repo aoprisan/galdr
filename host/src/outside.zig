@@ -1,10 +1,13 @@
 //! The outside services an app's ops may call (`Effect.external`, `Effect.money`,
-//! `Effect.money_through`), outside Roc. Two kinds:
+//! `Effect.money_through`), outside Roc. Three kinds:
 //!
 //! - HTTP services the app declares (`Service.http` on `Op.calls`, docs/services.md).
 //!   A 2xx answers `{"Ok": <body>}` and a refusal `{"Err": {"status", "body"}}`, which
 //!   `decide` reads as a `Try`. No answer, a timeout, 408, 425, 429 and 5xx are errors:
-//!   the call rolls back, and a retry sends the service the same idempotency key.
+//!   the call rolls back, and a retry sends the service the same idempotency key. With
+//!   `Service.answer_failures` they are an `Err` too (status 0 when nobody answered).
+//! - `geoip.country` (`Service.geoip`), which the host answers from the file of address
+//!   ranges in `GALDR_GEOIP`.
 //! - Built-in fakes for the contract's reference app: `mail.send` sends nothing and
 //!   answers a message id derived from the call's retry-stable key; `payments.transfer`,
 //!   behind every `Money` effect, moves nothing and answers a payment id the same way. A
@@ -29,27 +32,40 @@ pub const Http = struct {
     /// `{"Ok": <planned body>}`.
     planned: []const u8,
     headers: []const Header,
-    form: bool,
+    encoding: Encoding = .json,
+    /// `decide` gets failures as an `Err` (`Service.answer_failures`).
+    answers_failures: bool = false,
     key_header: []const u8,
     timeout_ms: u32,
     /// Members called something else on the wire (`Service.rename`).
     renames: []const rename.Rename = &.{},
 
+    pub const Encoding = enum { json, form, multipart };
+
+    fn isGeoip(s: Http) bool {
+        return std.mem.eql(u8, s.url, geoip_url);
+    }
+
     pub const Header = struct {
         name: []const u8,
         kind: Kind,
-        /// The value (`text`) or the environment variable that holds it.
+        /// The value (`text`) or the environment variable that holds it. `query` is no
+        /// header but a parameter of the URL.
         value: []const u8,
         /// `basic`: the environment variable that holds the password.
         password: []const u8,
 
-        pub const Kind = enum { text, env, bearer, basic };
+        pub const Kind = enum { text, env, bearer, basic, query };
     };
 };
 
 pub const max_timeout_ms = 60_000;
 /// The largest answer read from a service; a longer one fails the call.
 const max_response = 1 << 20;
+/// What `Service.geoip` has for a URL.
+const geoip_url = "galdr:geoip";
+/// The largest `GALDR_GEOIP` file.
+const max_ranges_file = 1 << 30;
 
 pub const Service = struct {
     name: []const u8,
@@ -89,6 +105,7 @@ const Live = struct {
     /// Per service, what to send: the URL (after overrides) and the headers with their
     /// secrets.
     targets: []const Target,
+    ranges: Ranges = .{},
     client: std.http.Client,
     /// Guards `client`, whose root certificates are read again every hour.
     mutex: Io.Mutex = .init,
@@ -111,18 +128,22 @@ pub fn standIn() void {
 pub const Getenv = *const fn (name: [*:0]const u8) ?[]const u8;
 
 /// Read the services' secrets and URL overrides (`GALDR_SERVICE_<NAME>_URL`) and allow
-/// HTTP calls. Returns what is missing or malformed, naming variables but never their
+/// HTTP calls, and the address ranges (`GALDR_GEOIP`) if a service needs them. Returns what is missing or malformed, naming variables but never their
 /// values; calls stay off unless that is empty. `gpa` keeps the settings while serving;
 /// `client_gpa` (thread-safe) serves the connections.
 pub fn goLive(io: Io, client_gpa: std.mem.Allocator, gpa: std.mem.Allocator, getenv: Getenv) error{OutOfMemory}![]const []const u8 {
     var bad: std.ArrayList([]const u8) = .empty;
     const targets = try gpa.alloc(Live.Target, g_http.len);
     for (g_http, targets) |s, *t| {
+        if (s.isGeoip()) {
+            t.* = .{ .url = s.url, .headers = &.{} };
+            continue;
+        }
         const url_var = try urlVariable(gpa, s.name);
-        const url = getenv(url_var) orelse s.url;
+        var url = getenv(url_var) orelse s.url;
         if (!validUrl(url)) try bad.append(gpa, try std.fmt.allocPrint(gpa, "{s} must be an absolute http or https URL", .{url_var}));
-        const headers = try gpa.alloc(std.http.Header, s.headers.len);
-        for (s.headers, headers) |h, *out| out.* = .{ .name = h.name, .value = switch (h.kind) {
+        var headers: std.ArrayList(std.http.Header) = .empty;
+        for (s.headers) |h| try headers.append(gpa, .{ .name = h.name, .value = switch (h.kind) {
             .text => h.value,
             .env => try secret(gpa, getenv, s.name, h.value, &bad),
             .bearer => try std.fmt.allocPrint(gpa, "Bearer {s}", .{try secret(gpa, getenv, s.name, h.value, &bad)}),
@@ -130,10 +151,29 @@ pub fn goLive(io: Io, client_gpa: std.mem.Allocator, gpa: std.mem.Allocator, get
                 const pair = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ try secret(gpa, getenv, s.name, h.value, &bad), try secret(gpa, getenv, s.name, h.password, &bad) });
                 break :blk try std.fmt.allocPrint(gpa, "Basic {b64}", .{pair});
             },
-        } };
-        t.* = .{ .url = url, .headers = headers };
+            .query => {
+                var out: Io.Writer.Allocating = .init(gpa);
+                const w = &out.writer;
+                writeParameter(w, url, h.name, try secret(gpa, getenv, s.name, h.value, &bad)) catch return error.OutOfMemory;
+                url = out.written();
+                continue;
+            },
+        } });
+        t.* = .{ .url = url, .headers = headers.items };
     }
-    if (bad.items.len == 0) g_mode = .{ .live = .{ .targets = targets, .client = .{ .allocator = client_gpa, .io = io } } };
+    const ranges: Ranges = for (g_http) |s| {
+        if (!s.isGeoip()) continue;
+        const path = getenv("GALDR_GEOIP") orelse break .{};
+        const text = Io.Dir.cwd().readFileAlloc(io, path, client_gpa, .limited(max_ranges_file)) catch |err| {
+            try bad.append(gpa, try std.fmt.allocPrint(gpa, "GALDR_GEOIP: cannot read {s} ({s})", .{ path, @errorName(err) }));
+            break .{};
+        };
+        defer client_gpa.free(text);
+        const r = try Ranges.parse(gpa, text);
+        if (r.list.len == 0) try bad.append(gpa, try std.fmt.allocPrint(gpa, "GALDR_GEOIP: {s} has no line \"first address,last address,country\"", .{path}));
+        break r;
+    } else .{};
+    if (bad.items.len == 0) g_mode = .{ .live = .{ .targets = targets, .ranges = ranges, .client = .{ .allocator = client_gpa, .io = io } } };
     return bad.items;
 }
 
@@ -141,6 +181,15 @@ pub fn goLive(io: Io, client_gpa: std.mem.Allocator, gpa: std.mem.Allocator, get
 pub fn stop() void {
     if (g_mode == .live) g_mode.live.client.deinit();
     g_mode = .off;
+}
+
+/// `url` with one more parameter in its query. The value is escaped, so it cannot be read
+/// as a `{field}` either.
+fn writeParameter(w: *Io.Writer, url: []const u8, name: []const u8, value: []const u8) Io.Writer.Error!void {
+    try w.print("{s}{c}", .{ url, @as(u8, if (std.mem.indexOfScalar(u8, url, '?') == null) '?' else '&') });
+    try percent(w, name);
+    try w.writeByte('=');
+    try percent(w, value);
 }
 
 /// The secret in environment variable `name`, without surrounding whitespace.
@@ -198,8 +247,8 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
         const planned = galdr.field(v, "planned") orelse return error.InvalidDescribe;
         const headers_v = galdr.field(v, "headers") orelse return error.InvalidDescribe;
         const timeout = galdr.field(v, "timeout_ms") orelse return error.InvalidDescribe;
-        const form = galdr.field(v, "form") orelse return error.InvalidDescribe;
-        if (headers_v != .array or timeout != .integer or form != .bool) return error.InvalidDescribe;
+        const failures = galdr.field(v, "answers_failures") orelse return error.InvalidDescribe;
+        if (headers_v != .array or timeout != .integer or failures != .bool) return error.InvalidDescribe;
         const headers = try gpa.alloc(Http.Header, headers_v.array.items.len);
         for (headers_v.array.items, headers) |hv, *h| h.* = .{
             .name = galdr.strField(hv, "name") orelse return error.InvalidDescribe,
@@ -213,7 +262,8 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
             .url = galdr.strField(v, "url") orelse return error.InvalidDescribe,
             .planned = try std.fmt.allocPrint(gpa, "{{\"Ok\":{f}}}", .{std.json.fmt(planned, .{})}),
             .headers = headers,
-            .form = form.bool,
+            .encoding = std.meta.stringToEnum(Http.Encoding, galdr.strField(v, "encoding") orelse "") orelse return error.InvalidDescribe,
+            .answers_failures = failures.bool,
             .key_header = galdr.strField(v, "key_header") orelse return error.InvalidDescribe,
             .timeout_ms = if (timeout.integer >= 1 and timeout.integer <= max_timeout_ms) @intCast(timeout.integer) else 0,
         };
@@ -224,13 +274,19 @@ pub fn parse(gpa: std.mem.Allocator, op: []const u8, list: std.json.Value, probl
         const why: ?[]const u8 = why: {
             if (!validKey(key) or std.mem.indexOfScalar(u8, s.name, '.') == null) break :why "its name must be dotted lowercase, e.g. mail.send";
             if (std.mem.eql(u8, s.name, "credential.issue")) break :why "the host keeps that name for Effect.issue_credential";
+            if (std.mem.eql(u8, s.name, "geoip.country") != s.isGeoip()) break :why "the host keeps that name for Service.geoip";
+            if (s.isGeoip()) break :why if (s.headers.len > 0 or s.renames.len > 0) "it takes no settings" else null;
             if (!validUrl(s.url)) break :why "its url must be an absolute http or https URL, with {field} only in the path or query";
             if (!placeholdersClose(s.url)) break :why "its url has an unmatched { or }";
             if (bad_rename) |b| break :why b;
             if (s.timeout_ms == 0) break :why "timeout_ms must be 1 to 60000";
-            if (s.form and !s.method.requestHasBody()) break :why "form needs a body: Post, Put or Patch";
+            if (s.encoding != .json and !s.method.requestHasBody()) break :why "form and multipart need a body: Post, Put or Patch";
             if (!validHeaderName(s.key_header)) break :why "key_header is not a header name";
             for (headers) |h| {
+                if (h.kind == .query) {
+                    if (h.name.len == 0 or h.value.len == 0) break :why "a secret parameter needs a name and an environment variable's name";
+                    continue;
+                }
                 if (!validHeaderName(h.name)) break :why "a header name is not valid";
                 if (h.kind == .text and !validHeaderValue(h.value)) break :why "a header value holds control characters";
                 if (h.kind != .text and h.value.len == 0 or h.kind == .basic and h.password.len == 0) break :why "a secret needs an environment variable's name";
@@ -251,7 +307,7 @@ pub fn same(a: Http, b: Http) bool {
     for (a.headers, b.headers) |x, y| if (x.kind != y.kind or !std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, x.value, y.value) or !std.mem.eql(u8, x.password, y.password)) return false;
     if (a.renames.len != b.renames.len) return false;
     for (a.renames, b.renames) |x, y| if (!std.mem.eql(u8, x.roc, y.roc) or !std.mem.eql(u8, x.json, y.json)) return false;
-    return a.method == b.method and a.form == b.form and a.timeout_ms == b.timeout_ms and
+    return a.method == b.method and a.encoding == b.encoding and a.answers_failures == b.answers_failures and a.timeout_ms == b.timeout_ms and
         std.mem.eql(u8, a.url, b.url) and std.mem.eql(u8, a.planned, b.planned) and std.mem.eql(u8, a.key_header, b.key_header);
 }
 
@@ -269,7 +325,7 @@ fn placeholdersClose(url: []const u8) bool {
     return !open;
 }
 
-const Prepared = struct { url: []const u8, body: ?[]const u8 };
+const Prepared = struct { url: []const u8, body: ?[]const u8, content_type: []const u8 = "application/json" };
 
 /// Fill `url`'s `{field}`s from the request and put its other members in the body or
 /// the query string.
@@ -297,15 +353,63 @@ fn prepare(arena: std.mem.Allocator, s: Http, url: []const u8, request: []const 
         const wire = (try rename.rewrite(arena, s.renames, null, try std.json.Stringify.valueAlloc(arena, members, .{}), .to_json, &path)).?;
         members = try std.json.parseFromSliceLeaky(std.json.Value, arena, wire, .{ .parse_numbers = false });
     }
-    if (s.method.requestHasBody()) return .{
-        .url = out.written(),
-        .body = if (s.form) try urlEncode(arena, members) else try std.json.Stringify.valueAlloc(arena, members, .{}),
+    if (s.method.requestHasBody()) return switch (s.encoding) {
+        .json => .{ .url = out.written(), .body = try std.json.Stringify.valueAlloc(arena, members, .{}) },
+        .form => .{ .url = out.written(), .body = try urlEncode(arena, members), .content_type = "application/x-www-form-urlencoded" },
+        .multipart => blk: {
+            const parts = try multipart(arena, members);
+            break :blk .{ .url = out.written(), .body = parts.body, .content_type = try std.fmt.allocPrint(arena, "multipart/form-data; boundary={s}", .{parts.boundary}) };
+        },
     };
     if (members.object.count() > 0) {
         try out.writer.writeByte(if (std.mem.indexOfScalar(u8, out.written(), '?') == null) '?' else '&');
         try out.writer.writeAll(try urlEncode(arena, members));
     }
     return .{ .url = out.written(), .body = null };
+}
+
+/// One part a member: a `{file_name, content_type, base64}` is a file, a scalar a field.
+fn multipart(arena: std.mem.Allocator, members: std.json.Value) !struct { boundary: []const u8, body: []const u8 } {
+    const Part = struct { head: []const u8, bytes: []const u8 };
+    const parts = try arena.alloc(Part, members.object.count());
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+    var it = members.object.iterator();
+    for (parts) |*p| {
+        const e = it.next().?;
+        const name = try quoted(arena, e.key_ptr.*);
+        const v = e.value_ptr.*;
+        if (v == .object) {
+            const base64 = galdr.strField(v, "base64") orelse return error.NotAFile;
+            const mime = galdr.strField(v, "content_type") orelse return error.NotAFile;
+            if (mime.len == 0 or !validHeaderValue(mime)) return error.NotAFile;
+            const D = std.base64.standard.Decoder;
+            const bytes = try arena.alloc(u8, try D.calcSizeForSlice(base64));
+            try D.decode(bytes, base64);
+            p.* = .{ .bytes = bytes, .head = try std.fmt.allocPrint(arena, "Content-Disposition: form-data; name=\"{s}\"; filename=\"{s}\"\r\nContent-Type: {s}\r\n\r\n", .{ name, try quoted(arena, galdr.strField(v, "file_name") orelse return error.NotAFile), mime }) };
+        } else p.* = .{ .bytes = try scalar(arena, v), .head = try std.fmt.allocPrint(arena, "Content-Disposition: form-data; name=\"{s}\"\r\n\r\n", .{name}) };
+        hash.update(p.head);
+        hash.update(p.bytes);
+    }
+    // A hash of the parts, so that none can hold it.
+    const boundary = try std.fmt.allocPrint(arena, "galdr-{x}", .{hash.finalResult()[0..16]});
+    var out: std.ArrayList(u8) = .empty;
+    for (parts) |p| {
+        for ([_][]const u8{ "--", boundary, "\r\n", p.head, p.bytes, "\r\n" }) |text| try out.appendSlice(arena, text);
+    }
+    for ([_][]const u8{ "--", boundary, "--\r\n" }) |text| try out.appendSlice(arena, text);
+    return .{ .boundary = boundary, .body = out.items };
+}
+
+/// `text` inside the quotes of a part's header, escaped as browsers do.
+fn quoted(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (text) |c| switch (c) {
+        '"' => try out.appendSlice(arena, "%22"),
+        '\r' => try out.appendSlice(arena, "%0D"),
+        '\n' => try out.appendSlice(arena, "%0A"),
+        else => try out.append(arena, c),
+    };
+    return out.items;
 }
 
 fn urlEncode(arena: std.mem.Allocator, members: std.json.Value) ![]const u8 {
@@ -332,9 +436,19 @@ fn percent(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
     for (text) |c| if (std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-._~", c) != null) try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
 }
 
+/// The `Err` a failure is for a service with `answer_failures`.
+fn refusal(arena: std.mem.Allocator, status: u16, body: []const u8) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{{\"Err\":{f}}}", .{std.json.fmt(.{ .status = status, .body = body }, .{})});
+}
+
 /// Make one HTTP call and answer what `decide` reads (see the top of the file).
 fn callHttp(live: *Live, i: usize, req: host.ExternalRequest) anyerror![]const u8 {
     const s = g_http[i];
+    if (s.isGeoip()) {
+        const v = try std.json.parseFromSliceLeaky(std.json.Value, req.arena, req.request, .{});
+        const cc = live.ranges.country(galdr.strField(v, "ip") orelse return error.MissingAddress);
+        return std.fmt.allocPrint(req.arena, "{{\"Ok\":{{\"country\":\"{s}\"}}}}", .{if (cc) |*c| c else ""});
+    }
     const call = try prepare(req.arena, s, live.targets[i].url, req.request);
     try live.mutex.lock(req.io);
     defer live.mutex.unlock(req.io);
@@ -343,7 +457,11 @@ fn callHttp(live: *Live, i: usize, req: host.ExternalRequest) anyerror![]const u
         live.client.now = null;
         live.certs_at = now;
     }
-    const answer = try within(req.io, .fromMilliseconds(s.timeout_ms), .{ &live.client, req.arena, s, call, live.targets[i].headers, req.key });
+    const answer = within(req.io, .fromMilliseconds(s.timeout_ms), .{ &live.client, req.arena, s, call, live.targets[i].headers, req.key }) catch |err| {
+        if (!s.answers_failures or err == error.Canceled or err == error.OutOfMemory) return err;
+        log.warn("service {s} gave no answer: {s}", .{ s.name, @errorName(err) });
+        return refusal(req.arena, 0, if (err == error.Timeout) "timeout" else "no answer");
+    };
     const status = @backingInt(answer.status);
     if (answer.status.class() == .success) {
         const body = std.mem.trim(u8, answer.body, " \t\r\n");
@@ -355,12 +473,12 @@ fn callHttp(live: *Live, i: usize, req: host.ExternalRequest) anyerror![]const u
         }
         return std.fmt.allocPrint(req.arena, "{{\"Ok\":{f}}}", .{std.json.fmt(readable(answer.body), .{})});
     }
-    if (status == 408 or status == 425 or status == 429 or status >= 500) {
+    if (!s.answers_failures and (status == 408 or status == 425 or status == 429 or status >= 500)) {
         log.warn("service {s} answered {d}; the call rolls back and can be retried", .{ s.name, status });
         return error.ServiceUnavailable;
     }
     log.info("service {s} refused a call with {d}", .{ s.name, status });
-    return std.fmt.allocPrint(req.arena, "{{\"Err\":{f}}}", .{std.json.fmt(.{ .status = status, .body = readable(answer.body) }, .{})});
+    return refusal(req.arena, status, readable(answer.body));
 }
 
 fn readable(body: []const u8) []const u8 {
@@ -381,7 +499,7 @@ fn exchange(client: *std.http.Client, arena: std.mem.Allocator, s: Http, call: P
             .user_agent = .{ .override = "galdr" },
             .accept_encoding = .omit,
             .authorization = .omit,
-            .content_type = if (call.body == null) .omit else .{ .override = if (s.form) "application/x-www-form-urlencoded" else "application/json" },
+            .content_type = if (call.body == null) .omit else .{ .override = call.content_type },
         },
         .extra_headers = headers,
     });
@@ -420,6 +538,62 @@ fn within(io: Io, timeout: Io.Duration, args: std.meta.ArgsTuple(@TypeOf(exchang
         },
     };
 }
+
+// ---- which country an address is in ----
+
+/// Address ranges and their countries, IPv4 mapped into IPv6 so that one table holds both.
+const Ranges = struct {
+    list: []const Range = &.{},
+
+    const Range = struct { first: u128, last: u128, country: [2]u8 };
+
+    /// Read `first,last,CC` lines (db-ip.com's "IP to Country Lite" is in this shape). A line
+    /// that is no range is skipped, and so are the codes for "unknown", ZZ and XX.
+    fn parse(gpa: std.mem.Allocator, text: []const u8) error{OutOfMemory}!Ranges {
+        var out: std.ArrayList(Range) = .empty;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            var cols = std.mem.splitScalar(u8, line, ',');
+            const first = number(column(&cols)) orelse continue;
+            const last = number(column(&cols)) orelse continue;
+            const cc = column(&cols);
+            if (cc.len != 2 or !std.ascii.isAlphabetic(cc[0]) or !std.ascii.isAlphabetic(cc[1])) continue;
+            const up: [2]u8 = .{ std.ascii.toUpper(cc[0]), std.ascii.toUpper(cc[1]) };
+            if (std.mem.eql(u8, &up, "ZZ") or std.mem.eql(u8, &up, "XX")) continue;
+            try out.append(gpa, .{ .first = first, .last = last, .country = up });
+        }
+        std.mem.sortUnstable(Range, out.items, {}, struct {
+            fn before(_: void, a: Range, b: Range) bool {
+                return a.first < b.first;
+            }
+        }.before);
+        return .{ .list = out.items };
+    }
+
+    fn column(cols: *std.mem.SplitIterator(u8, .scalar)) []const u8 {
+        return std.mem.trim(u8, cols.next() orelse "", " \t\r\"");
+    }
+
+    fn number(text: []const u8) ?u128 {
+        return switch (Io.net.IpAddress.parse(text, 0) catch return null) {
+            .ip4 => |a| 0xffff_0000_0000 | @as(u128, std.mem.readInt(u32, &a.bytes, .big)),
+            .ip6 => |a| std.mem.readInt(u128, &a.bytes, .big),
+        };
+    }
+
+    fn country(r: Ranges, ip: []const u8) ?[2]u8 {
+        const n = number(ip) orelse return null;
+        // The last range that starts at or before the address.
+        var lo: usize = 0;
+        var hi: usize = r.list.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (r.list[mid].first <= n) lo = mid + 1 else hi = mid;
+        }
+        if (lo == 0 or n > r.list[lo - 1].last) return null;
+        return r.list[lo - 1].country;
+    }
+};
 
 // ---- dispatch ----
 
@@ -468,7 +642,7 @@ test "mail.send answers the same msg_ id for the same key" {
 
 const testing = std.testing;
 
-const test_service: Http = .{ .name = "pay.charge", .method = .POST, .url = "https://pay.example/c/{customer}/charges", .planned = "{\"Ok\":{}}", .headers = &.{.{ .name = "Authorization", .kind = .basic, .value = "USER", .password = "PASS" }}, .form = false, .key_header = "Idempotency-Key", .timeout_ms = 1000 };
+const test_service: Http = .{ .name = "pay.charge", .method = .POST, .url = "https://pay.example/c/{customer}/charges", .planned = "{\"Ok\":{}}", .headers = &.{.{ .name = "Authorization", .kind = .basic, .value = "USER", .password = "PASS" }}, .key_header = "Idempotency-Key", .timeout_ms = 1000 };
 
 test "prepare: placeholders are escaped, the rest is the body or the query" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -484,14 +658,82 @@ test "prepare: placeholders are escaped, the rest is the body or the query" {
     s.renames = &.{.{ .roc = "amount", .json = "Amount-Due" }};
     try testing.expectEqualStrings("{\"Amount-Due\":5}", (try prepare(a, s, s.url, "{\"customer\":\"c\",\"amount\":5}")).body.?);
     s.renames = &.{};
-    s.form = true;
+    s.encoding = .form;
     try testing.expectEqualStrings("a=x%26y%3D1&ok=true", (try prepare(a, s, s.url, "{\"customer\":\"c\",\"a\":\"x&y=1\",\"ok\":true}")).body.?);
     try testing.expectError(error.NotAScalar, prepare(a, s, s.url, "{\"customer\":\"c\",\"a\":[1]}"));
     s.method = .GET;
-    s.form = false;
+    s.encoding = .json;
     const get = try prepare(a, s, "http://h/x?v=1", "{\"q\":\"a b\"}");
     try testing.expectEqualStrings("http://h/x?v=1&q=a%20b", get.url);
     try testing.expect(get.body == null);
+}
+
+test "multipart: files and fields; what is neither is refused" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var s = test_service;
+    s.encoding = .multipart;
+    const p = try prepare(a, s, "http://h/", "{\"images\":{\"file_name\":\"a\\\"\\r\\n.jpg\",\"content_type\":\"image/jpeg\",\"base64\":\"/9gK\"},\"organs\":\"auto\"}");
+    const boundary = p.content_type["multipart/form-data; boundary=".len..];
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "--{0s}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"a%22%0D%0A.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\n\r\n--{0s}\r\nContent-Disposition: form-data; name=\"organs\"\r\n\r\nauto\r\n--{0s}--\r\n", .{boundary}), p.body.?);
+    try testing.expectError(error.NotAFile, prepare(a, s, "http://h/", "{\"x\":{\"base64\":\"\"}}"));
+    try testing.expectError(error.NotAFile, prepare(a, s, "http://h/", "{\"x\":{\"file_name\":\"a\",\"content_type\":\"a\\r\\nb\",\"base64\":\"\"}}"));
+    try testing.expectError(error.NotAScalar, prepare(a, s, "http://h/", "{\"x\":[1]}"));
+}
+
+test "geoip: IPv4, IPv6, quotes, lines that are no ranges; a file that is missing" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const r = try Ranges.parse(a, "2.0.0.0,2.0.0.255,AU\n\"1.0.0.0\",\"1.0.255.255\",\"fi\"\r\nno range\n2001:db8::,2001:db8::ffff,BR\n3.0.0.0,3.0.0.9,ZZ\n");
+    try testing.expectEqual(@as(usize, 3), r.list.len);
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "2.0.0.7", "AU" }, .{ "1.0.10.1", "FI" }, .{ "2001:db8::42", "BR" }, .{ "::ffff:2.0.0.7", "AU" },
+        .{ "2.0.1.0", "" },   .{ "0.0.0.1", "" },    .{ "3.0.0.1", "" },        .{ "", "" },
+    };
+    for (cases) |c| try testing.expectEqualStrings(c[1], if (r.country(c[0])) |*cc| cc else "");
+
+    install(&.{.{ .name = "geoip.country", .method = .GET, .url = geoip_url, .planned = "{\"Ok\":{\"country\":\"\"}}", .headers = &.{}, .key_header = "k", .timeout_ms = 1 }});
+    defer install(&.{});
+    defer stop();
+    const env = struct {
+        fn none(_: [*:0]const u8) ?[]const u8 {
+            return null;
+        }
+        fn missing(_: [*:0]const u8) ?[]const u8 {
+            return "/no/such/file.csv";
+        }
+    };
+    try testing.expectEqual(@as(usize, 1), (try goLive(testing.io, testing.allocator, a, env.missing)).len);
+    try testing.expectEqual(@as(usize, 0), (try goLive(testing.io, testing.allocator, a, env.none)).len);
+    const req: host.ExternalRequest = .{ .io = testing.io, .arena = a, .service = "geoip.country", .request = "{\"ip\":\"2.0.0.7\"}", .key = "k" };
+    try testing.expectEqualStrings("{\"Ok\":{\"country\":\"\"}}", try dispatch(null, req));
+    g_mode.live.ranges = r;
+    try testing.expectEqualStrings("{\"Ok\":{\"country\":\"AU\"}}", try dispatch(null, req));
+}
+
+test "a secret in the query is escaped, and its value never named" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var s = test_service;
+    s.url = "http://h/x?v=1";
+    s.headers = &.{ .{ .name = "api-key", .kind = .query, .value = "USER", .password = "" }, .{ .name = "X-Pass", .kind = .env, .value = "PASS", .password = "" } };
+    install(&.{s});
+    defer install(&.{});
+    defer stop();
+    const env = struct {
+        fn all(name: [*:0]const u8) ?[]const u8 {
+            const n = std.mem.span(name);
+            return if (std.mem.eql(u8, n, "USER")) "a&{b}" else if (std.mem.eql(u8, n, "PASS")) "p" else null;
+        }
+    };
+    try testing.expectEqual(@as(usize, 0), (try goLive(testing.io, testing.allocator, a, env.all)).len);
+    const t = g_mode.live.targets[0];
+    try testing.expectEqualStrings("http://h/x?v=1&api-key=a%26%7Bb%7D", t.url);
+    try testing.expectEqual(@as(usize, 1), t.headers.len);
+    try testing.expectEqualStrings("http://h/x?v=1&api-key=a%26%7Bb%7D", (try prepare(a, s, t.url, "{}")).url);
 }
 
 test "goLive names what is missing and keeps calls off" {
@@ -545,7 +787,7 @@ test "bad service declarations are contract problems" {
         .{ "mail.send", "https://m.example/", "{\"name\":\"Content-Length\",\"kind\":\"text\",\"value\":\"1\",\"password\":\"\"}", false },
     };
     for (cases) |c| {
-        const json = try std.fmt.allocPrint(a, "[{{\"name\":\"{s}\",\"method\":\"POST\",\"url\":\"{s}\",\"planned\":{{}},\"headers\":[{s}],\"form\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":1000}}]", .{ c[0], c[1], c[2] });
+        const json = try std.fmt.allocPrint(a, "[{{\"name\":\"{s}\",\"method\":\"POST\",\"url\":\"{s}\",\"planned\":{{}},\"headers\":[{s}],\"encoding\":\"json\",\"answers_failures\":false,\"key_header\":\"Idempotency-Key\",\"timeout_ms\":1000}}]", .{ c[0], c[1], c[2] });
         var problems: std.ArrayList([]const u8) = .empty;
         _ = try parse(a, "t.op", try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}), &problems);
         try testing.expectEqual(c[3], problems.items.len == 0);

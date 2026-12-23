@@ -63,7 +63,7 @@ pub const Scenario = struct {
     /// How often each client works through `steps`.
     rounds: u32 = 4,
     /// Calls an operator makes before the server starts, as `<app> call` does: the only way
-    /// to admin ops. Every other step can use their answers.
+    /// to operator ops. Every other step can use their answers.
     setup: []const Step = &.{},
     steps: []const Step,
     /// Calls made once, after every client is done and the network is healed.

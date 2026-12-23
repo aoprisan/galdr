@@ -76,7 +76,8 @@ there but may be `null` is a `Maybe` (`note : Maybe(Str)`, `Given` or `Nothing`)
 rules a type cannot (lengths, ranges, list sizes, allowed strings) with the JSON Pointer
 each one reports as `path` in a 400 `invalid_input`.
 `loaded` is a record: one field per query key (`by_id` gives `Try(row, [NotFound])`, `find`
-gives `List(row)`), plus `now` (a date), `now_ms` and `idempotency_key`, which the host adds. Two rows of one
+gives `List(row)`), plus `now` (a date), `now_ms` (milliseconds since 1970) and
+`idempotency_key`, which the host adds. Two rows of one
 table need two keys: `Query.by_id_as("payer", "wallet", input.from)`. The working
 example is `examples/invoicing/main.roc`.
 
@@ -85,7 +86,7 @@ Two behaviours come from the declaration and need no code in `decide`:
 - **Approvals.** An op whose `effects` include `Money` or `Irreversible` waits for a
   human. A live call answers 202 `approval_required` with an approval URL, and
   `<app> approvals approve ID` runs it (agent-contract 2.2).
-- **Time.** `Op.every(op, 1000)`: the server calls the op itself. `Op.admin(op)`: only
+- **Time.** `Op.every(op, 1000)`: the server calls the op itself. `Op.operator(op)`: only
   `<app> call` does. `docs/schedules.md` has both, and the queries that go with them.
 - **Jobs.** `Op.job(Op.define({...}))` runs the op in the background. A live call with
   valid input answers 202 `job_started` with a job URL to poll or stream, and plan mode
@@ -140,8 +141,8 @@ message_id = match loaded.?external { Ok(r) => r.mail_send.message_id, Err(_) =>
 ```
 
 Op modifiers wrap `Op.define`: `Op.job` (run in the background), `Op.cost(op, units)`
-(charged against the caller's budget, `GALDR_COST_BUDGET`), and `Op.no_auto_approve`
-(a gated op that always waits for a human).
+(charged against the caller's budget, `GALDR_COST_BUDGET`), `Op.no_auto_approve`
+(a gated op that always waits for a human), and `Op.operator` (only `<app> call` runs it).
 
 ## 4. Open design questions (resolve in order)
 

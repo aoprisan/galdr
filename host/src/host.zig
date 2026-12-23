@@ -13,7 +13,9 @@
 //! that changed. `invoicing approvals [list [--all] | approve ID [REASON] | reject ID
 //! [REASON]]` is how a human decides on calls waiting for approval, and `invoicing jobs
 //! [list [--all] | cancel ID]` shows and cancels background jobs; both work on GALDR_DB
-//! while the server runs. `invoicing sim <scenario.json>...` runs the server and its
+//! while the server runs. `invoicing call NAME [JSON | @FILE] [--key KEY]` runs one op,
+//! operator ops (`Op.operator`) included, on GALDR_DB, beside a running server too.
+//! `invoicing sim <scenario.json>...` runs the server and its
 //! clients in a simulated world with faults and kills (`sim.zig`, docs/simulation.md).
 const std = @import("std");
 const builtin = @import("builtin");
@@ -80,14 +82,14 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         const args = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 2)) catch return 1;
         defer std.heap.smp_allocator.free(args);
         for (args, 2..) |*a, i| a.* = std.mem.span(argv[i]);
-        return callOp(args);
+        return callOne(args);
     }
     if (std.mem.eql(u8, arg, "migrate")) {
         const dry = argc == 3 and std.mem.eql(u8, std.mem.span(argv[2]), "--dry-run");
         if (argc == 2 or dry) return migrateDb(dry);
     }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host | migrate [--dry-run] | replay <record.json>... | sim <scenario.json>... | call <op> [<input>] | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | migrate [--dry-run] | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ... | call NAME ...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -201,28 +203,54 @@ fn migrateDb(dry_run: bool) c_int {
     return 0;
 }
 
-/// Whether `store` has every migration of the app: an op would read and write rows in a
-/// shape it does not have yet. Says why when not.
-fn migrated(arena: std.mem.Allocator, store: *bifrost_host.Store, described: galdr.App) bool {
+/// Whether the database has every migration of this version; logs why not. A command that
+/// runs an op would otherwise read and write rows in another shape.
+fn isMigrated(arena: std.mem.Allocator, described: galdr.App, store: *bifrost_host.Store) bool {
     const list = galdr.migrations(arena, described.migrations, rocMigrate) catch return false;
     switch (bifrost_host.migrate.pending(store, arena, list) catch |e| {
         _ = adminFailed("checking migrations", e);
         return false;
     }) {
         .refused => |why| std.log.err("galdr: {s}", .{why}),
-        .todo => |t| if (t.len > 0)
-            std.log.err("galdr: the database lacks migrations of this version: start the server or run `migrate` first", .{})
-        else
-            return true,
+        .todo => |t| {
+            if (t.len == 0) return true;
+            std.log.err("galdr: the database lacks migrations of this version: start the server or run `migrate` first", .{});
+        },
     }
     return false;
 }
 
-const call_usage = "call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]";
+/// The largest file `call NAME @FILE` reads.
+const max_call_file = 64 << 20;
 
-/// `call NAME [JSON]`: one call of an op on GALDR_DB, `Op.admin` ops included, with or
-/// without a server. Prints the response; exits with 1 when it is an error.
-fn callOp(args: []const []const u8) c_int {
+/// `call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]`: run one op on GALDR_DB and print its
+/// envelope. `--as` makes the call as that subject, for ops with `Op.auth`.
+/// Without `--key` a call gets a new key, so running the command twice does it twice.
+fn callOne(args: []const []const u8) c_int {
+    var body: []const u8 = "{}";
+    var key: ?[]const u8 = null;
+    var subject: ?[]const u8 = null;
+    const usage = "usage: call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]";
+    if (args.len == 0) {
+        std.log.err(usage, .{});
+        return 2;
+    }
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--key") and i + 1 < args.len) {
+            i += 1;
+            key = args[i];
+        } else if (std.mem.eql(u8, args[i], "--as") and i + 1 < args.len) {
+            i += 1;
+            subject = args[i];
+        } else if (i == 1) {
+            body = args[i];
+        } else {
+            std.log.err(usage, .{});
+            return 2;
+        }
+    }
+
     const gpa = std.heap.smp_allocator;
     var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
     var roc_host: abi.RocHost = undefined;
@@ -234,41 +262,37 @@ fn callOp(args: []const []const u8) c_int {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    var body: []const u8 = "{}";
-    var key: ?[]const u8 = null;
-    var subject: ?[]const u8 = null;
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        const as = std.mem.eql(u8, a, "--as");
-        if ((as or std.mem.eql(u8, a, "--key")) and i + 1 < args.len) {
-            if (as) subject = args[i + 1] else key = args[i + 1];
-            i += 1;
-        } else if (i == 1 and a.len > 1 and a[0] == '@') {
-            body = std.Io.Dir.cwd().readFileAlloc(io, a[1..], arena, .limited(64 << 20)) catch |e| return adminFailed("reading the input", e);
-        } else if (i == 1) {
-            body = a;
-        } else {
-            std.log.err("usage: <app> {s}", .{call_usage});
-            return 2;
-        }
-    }
-    if (args.len == 0) {
-        std.log.err("usage: <app> {s}", .{call_usage});
-        return 2;
-    }
+    if (body.len > 1 and body[0] == '@') body = std.Io.Dir.cwd().readFileAlloc(io, body[1..], arena, .limited(max_call_file)) catch |e| {
+        std.log.err("{s}: cannot read ({s})", .{ body[1..], @errorName(e) });
+        return 1;
+    };
     const described = describedApp(arena, &roc_host) orelse return 1;
+    const op = for (described.ops) |o| {
+        if (std.mem.eql(u8, o.name, args[0]) and o.live == null) break o;
+    } else return notice("the app has no op {s}", args[0]);
     var store = openStore(arena) orelse return 1;
     defer store.close();
-    if (!migrated(arena, &store, described)) return 1;
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime, .operator), .store = &store, .externals = galdr.externals, .hold_lock = true };
-    const path = std.fmt.allocPrint(arena, "/op/{s}", .{args[0]}) catch return 1;
-    // Without --key, the same input again is a retry.
-    const same = std.fmt.allocPrint(arena, "cli-{x}", .{std.hash.Wyhash.hash(0, body)}) catch return 1;
-    const res = app.handle(arena, .{ .method = .POST, .path = path, .body = body, .idempotency_key = key orelse same, .subject = subject, .caller = "cli" });
-    std.Io.File.stdout().writeStreamingAll(io, res.body) catch return 1;
-    std.Io.File.stdout().writeStreamingAll(io, "\n") catch return 1;
-    return if (res.status >= 300) 1 else 0;
+    if (!isMigrated(arena, described, &store)) return 1;
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.installFor(described, roc_runtime, .operate), .store = &store, .externals = galdr.externals, .hold_lock = true, .max_body = max_call_file };
+    // Only an op that calls out needs the services and their secrets.
+    if (op.classes.contains(.external) or op.classes.contains(.money)) {
+        if (!startServices(io, gpa, arena)) return 1;
+    }
+    defer galdr.stopServices();
+    var random: [8]u8 = undefined;
+    io.random(&random);
+    const res = app.handle(arena, .{
+        .method = .POST,
+        .path = std.fmt.allocPrint(arena, "/op/{s}", .{op.name}) catch return 1,
+        .body = body,
+        .idempotency_key = key orelse std.fmt.allocPrint(arena, "call-{x}", .{&random}) catch return 1,
+        .subject = subject,
+        .caller = "operator",
+    });
+    const out = std.Io.File.stdout();
+    out.writeStreamingAll(io, res.body) catch return 1;
+    out.writeStreamingAll(io, "\n") catch return 1;
+    return if (res.status < 300) 0 else 1;
 }
 
 /// `approvals ...` and `jobs ...`: the human side of the approval gate, and job admin.
@@ -287,10 +311,8 @@ fn admin(args: []const []const u8) c_int {
     const described = describedApp(arena, &roc_host) orelse return 1;
     var store = openStore(arena) orelse return 1;
     defer store.close();
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime, .clients), .store = &store, .externals = galdr.externals, .hold_lock = true };
-    if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
-        if (!migrated(arena, &store, described)) return 1;
-    }
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals, .hold_lock = true };
+    if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !isMigrated(arena, described, &store)) return 1;
     // Without a server, approving runs the op here, outside calls and their secrets included.
     if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
         const lock = bifrost_host.ServerLock.take(io, arena, &store) catch |e| return adminFailed("looking for a server", e);
@@ -497,7 +519,7 @@ fn serveApp(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, descri
     options.migrations = try galdr.migrations(arena, described.migrations, rocMigrate);
     const app: bifrost_host.App = .{
         .io = io,
-        .routes = galdr.install(described, roc_runtime, .clients),
+        .routes = galdr.install(described, roc_runtime),
         .store = store,
         .auto_approve = options.auto_approve,
         .auto_approve_except = described.no_auto_approve,
@@ -537,7 +559,7 @@ fn simServer(init: std.process.Init, store: *bifrost_host.Store) anyerror!void {
 
 /// A `setup` step of a scenario: what `<app> call` does, on the simulation's store.
 fn simCall(io: std.Io, arena: std.mem.Allocator, store: *bifrost_host.Store, op: []const u8, key: []const u8, body: []const u8) []const u8 {
-    const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(g_sim_app, roc_runtime, .operator), .store = store, .externals = galdr.externals, .hold_lock = true };
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.installFor(g_sim_app, roc_runtime, .operate), .store = store, .externals = galdr.externals, .hold_lock = true };
     const path = std.fmt.allocPrint(arena, "/op/{s}", .{op}) catch return "";
     return app.handle(arena, .{ .method = .POST, .path = path, .body = body, .idempotency_key = key, .caller = "cli" }).body;
 }
@@ -781,7 +803,7 @@ fn checkHost() c_int {
         const described = galdr.parseDescribe(arena, json) catch break :run 1;
         var store = bifrost_host.Store.open(":memory:") catch break :run 1;
         defer store.close();
-        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime, .clients), .store = &store, .auto_approve = true, .externals = galdr.externals };
+        const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .auto_approve = true, .externals = galdr.externals };
         var failed = false;
         for (described.ops) |op| {
             // Long enough that Roc heap-allocates the strings (small ones are inline).

@@ -16,7 +16,7 @@ examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
 examples/checkout  outside services: a charge, then receipts (docs/services.md)
-examples/economy   a game's economy with fehu-economy's API: scheduled and admin ops (docs/economy.md)
+examples/economy   a game's economy with fehu-economy's API: scheduled and operator ops (docs/economy.md)
 examples/*/sim.json the scenario each example is simulated with
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
@@ -165,13 +165,16 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       Windows by CI (`tests/smoke.py`); `build-release` gives the same bytes on every x86-64
       Linux machine; ops that only read run beside the others (`just readers-check`);
       `just bench` measures Roc ops with bifrost's benchmark.
-- [x] **M27: an economy, and work at a time.** `Op.every`, `Op.admin` with `<app> call`,
+- [x] **M27: files, countries, operator ops.** `Service.multipart`, `Service.secret_query`,
+      `Service.answer_failures`, `Service.geoip` (`GALDR_GEOIP`), `Op.operator` and
+      `<app> call`, for the Garden game's server. Checked by `just services-check`.
+- [x] **M28: an economy, and work at a time.** `Op.every`, `call --as`,
       `Query.refs`, `Query.sums`, `Query.by_id_as`, `Query.lte_now`, `Query.gt_loaded`,
       `Maybe`, `loaded.now_ms`, several credentials in one call (`docs/schedules.md`).
       `examples/economy` serves fehu-economy's API; `just economy-check` gets the same digest
       of answers from the Rust, the Zig and the Roc server on both transports, and
       `sim.json` runs it under faults (`setup` steps and `after_ms`). Checked 2026-12-23.
-- [ ] **M28: next.** Candidates: renames in live messages and source events; the roc-awesome
+- [ ] **M29: next.** Candidates: renames in live messages and source events; the roc-awesome
       entry (the maintainer's).
 
 ## Definition of done

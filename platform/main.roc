@@ -44,15 +44,15 @@ import JsonText
 describe_for_host : {} -> Str
 describe_for_host = |{}|
 	JsonText.object([
-		("galdr", JsonText.str("0.7.0")),
+		("galdr", JsonText.str("0.8.0")),
 		("agent_contract", JsonText.str("0.3")),
 		("ops", JsonText.array(ops.map(Op.descriptor))),
 		("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
+		("operator", JsonText.array(ops.keep_if(Op.is_operator).map(|op| JsonText.str(Op.name(op))))),
 		("http", JsonText.array(ops.keep_oks(Op.http_json))),
 		("context", JsonText.array(ops.keep_oks(Op.context_json))),
 		("live", JsonText.array(ops.keep_oks(Op.live_json))),
 		("every", JsonText.array(ops.keep_oks(Op.every_json))),
-		("admin", JsonText.array(ops.keep_if(Op.is_admin).map(|op| JsonText.str(Op.name(op))))),
 		("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
 		("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
 		("renames", JsonText.array(ops.keep_oks(Op.renames_json))),

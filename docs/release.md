@@ -58,6 +58,10 @@ machine had the same SHA-256 (2026-12-23). Before 0.7.0 a local build had anothe
 - **v0.7.0** (2026-12-23, agent-contract v0.3.0, bifrost v0.10.0; Windows):
   https://github.com/aoprisan/galdr/releases/tag/v0.7.0, archive
   `7fVxqY5f12kyiQKNg1TJ33gJRqmQKjybTAK8fzbFjjAF.tar.zst`, with SBOM.
+- **v0.8.0** (2026-12-23, agent-contract v0.3.0, bifrost v0.11.0; files and query keys for
+  services, countries by address, operator ops, less work per call):
+  https://github.com/aoprisan/galdr/releases/tag/v0.8.0, archive
+  `4Md3iD6K9f27taQrZmsBRADZHXWsqs18ZLqvwxM5Xg4P.tar.zst`, with SBOM.
 
 ## Targets
 

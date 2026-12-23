@@ -3,8 +3,8 @@
 Newest first: date, decision, why.
 
 - 2026-12-23: `examples/economy` (`docs/economy.md`) and what it needed. bifrost is pinned at
-  `2299f88`, a commit after v0.10.0, for its scheduled ops, group commit, MCP 2026-07-28 and
-  cheaper writes; move the pin to its next release tag.
+  `fa942b2`, a commit after v0.11.1, for its scheduled ops, group commit, MCP 2026-07-28 and
+  the credential check's fix; move the pin to its next release tag.
   - `Op.every`: bifrost's scheduled ops. `load` still sees only the input; giving it a
     clock would have changed every op's signature. The host resolves "now" in a condition
     (`Query.lte_now`) and tells `decide` the same instant (`loaded.now_ms`).
@@ -14,9 +14,8 @@ Newest first: date, decision, why.
     hold the ids it will be asked about.
   - `Query.sums` counts and adds up in the store, because checking a million entries in
     `decide` would mean loading them.
-  - `Op.admin` and `<app> call`: the first credential has to come from somewhere, and an op
-    keeps its schema, idempotency and trace. `call` reaches every op, since whoever can run it
-    can open the database file anyway.
+  - `call --as SUBJECT`: ops with `Op.auth` can be called from the command line too. Whoever can
+    run it can open the database file anyway.
   - `Maybe`: Roc's optional fields leave a member out; an API that promises `null` needs a
     type for it. Not a `Try`, whose encoding is already a tag.
   - Compiler (`nightly-2026-12-15-ab2d50c`), both a crash of `roc build` in monotyping
@@ -26,6 +25,28 @@ Newest first: date, decision, why.
     (load both with `Query.refs`).
   - Compiler: `{ running }` with one field is a block, not a record, so an effect got a
     number; write `{ running: running }`. The host refuses such a row ("not an object").
+- 2026-12-23: Version 0.8.0 pins bifrost's release tag `v0.11.0`. It keeps compiled SQL statements
+  and goes over big bodies fewer times, so small calls take 15 to 40% less time (bifrost's
+  `docs/bench.md`). Nothing in the wire format or the database changed.
+- 2026-12-23: What the Garden game's multiplayer server needed (aoprisan/garden,
+  `server-galdr/`). `examples/checkout` uses all of it, checked by `just services-check`.
+  - `Service.multipart`, `Service.secret_query`: Pl@ntNet takes a photograph as a file part
+    and its key in the URL. The host adds the key when it starts, escaped, so it is in no
+    trace or log.
+  - `Service.answer_failures`: an identification that cannot be had is an answer for the
+    player, with its own status, not a 500 to retry. Not the default, because rolling back
+    and retrying with the same key is what keeps a charge single.
+  - `Service.geoip`: a country by address. The file has 700,000 ranges, so it is looked up in
+    the host and not in Roc, and as a service, so that a trace holds the answer.
+  - `Op.operator` and `<app> call`: loading data and changing settings on the server's
+    machine, as bifrost's `runWith` has it. No route, MCP tool or discovery entry (rule
+    operator-only). Without `--key` each call has a new key: bifrost derives it from the body,
+    and loading the same file a second time did nothing.
+  - `loaded.now_ms`, beside `now`: offers, swaps and gifts are ordered and expire by the
+    millisecond, and `now` has whole seconds. Ops and sources both have it.
+  - A request to a service over 64 KiB is traced as its size and hash, as bifrost traces big
+    inputs: a player's photograph must not stay in the database of a call that failed.
+
 - 2026-12-23: bifrost is pinned to its release tag `v0.10.0`, which has the same files (and
   package hash) as the commit pinned before it.
 - 2026-12-22: `Any`, and JSON names Roc cannot spell.

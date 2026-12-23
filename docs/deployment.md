@@ -35,8 +35,13 @@ All of them are environment variables. A wrong value stops the start with a mess
 | `GALDR_RETRY_DAYS` | `30` | How long a finished call is remembered. |
 | `GALDR_DURABLE_WRITES` | `on` | `off` answers calls before their writes are on the disk: faster on a slow disk, but a power loss can undo the last ones. |
 | Service secrets, `GALDR_SERVICE_<NAME>_URL` | | [services.md](services.md) |
+| `GALDR_GEOIP` | none | A CSV file of address ranges, for `Service.geoip` ([services.md](services.md)). |
 
 Never set `AGENT_CONTRACT_AUTO_APPROVE` in production: it skips human approvals.
+
+`<app> call NAME [JSON | @FILE] [--key KEY]` runs one op on `GALDR_DB` and prints its answer,
+also while the server runs. It reaches the ops kept for the operator (`Op.operator`): settings,
+loading data, repairs. Without `--key` every call is a new one.
 
 With systemd, keep secrets in a file only the service can read (`EnvironmentFile=`).
 `TimeoutStopSec` must be longer than the slowest service's `timeout_ms`.
