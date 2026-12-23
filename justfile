@@ -41,6 +41,8 @@ test: check
     just quotes-check 18076
     roc build examples/checkout/main.roc --output=checkout
     just services-check 18074
+    roc build --opt=dev examples/economy/main.roc --output=economy
+    just economy-check 18068
     just sim-check 100
 
 # Real outside services end to end (examples/checkout, built as ./checkout) against fake
@@ -49,6 +51,18 @@ services-check port:
     python3 tests/services_check.py ./checkout {{port}} httpz & a=$!; \
       python3 tests/services_check.py ./checkout $(({{port}} + 1)) std_io & b=$!; \
       ok=0; wait $a || ok=1; wait $b || ok=1; exit $ok
+
+# The economy example (examples/economy, built as ./economy; docs/economy.md): its rules,
+# races for the last units, 600 random calls that must get the answers of fehu's Rust
+# server, and two kills under writes, on both transports.
+economy-check port:
+    PORT={{port}} TRANSPORT=httpz python3 tests/economy.py galdr=./economy
+    PORT={{port}} TRANSPORT=std_io python3 tests/economy.py galdr=./economy
+
+# The same on an optimized build, which takes about two minutes.
+economy:
+    roc build examples/economy/main.roc --output=economy
+    just economy-check 8788
 
 # Roc ops on several threads at once (examples/invoicing, built as ./invoicing): readers
 # beside a writer, every answer checked, on both transports at once (PORT and PORT + 1).
@@ -64,13 +78,13 @@ bench transport="httpz" *args:
 
 # Every example in a simulated world (docs/simulation.md): `just sim`, `just sim 2000`.
 sim seeds="200":
-    for a in invoicing refunds accounts quotes checkout; do roc build examples/$a/main.roc --output=$a; done
+    for a in invoicing refunds accounts quotes checkout economy; do roc build examples/$a/main.roc --output=$a; done
     just sim-check {{seeds}}
 
 # The simulations on the binaries already built. The last run plants a client bug (a new
 # key for every retry) that must be found: a simulation that cannot fail proves nothing.
 sim-check seeds:
-    for a in invoicing refunds accounts quotes checkout; do ./$a sim examples/$a/sim.json --seeds {{seeds}}; done
+    for a in invoicing refunds accounts quotes checkout economy; do ./$a sim examples/$a/sim.json --seeds {{seeds}}; done
     if out=$(./invoicing sim examples/invoicing/sim.json --seeds {{seeds}} --new-keys 2>&1); then echo "sim-check: the planted bug was not found"; exit 1; fi; \
       grep -q '^FAIL seed ' <<<"$out" || { echo "$out"; exit 1; }
 

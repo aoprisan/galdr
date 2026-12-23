@@ -1,0 +1,26 @@
+{
+	"doc": "Players join, buy, work and send each other money while the server is killed. No cent and no unit is made or lost, and the scheduled op delivers every job once.",
+	"clients": 4,
+	"rounds": 3,
+	"setup": [{ "op": "world.open", "input": { "treasury_cents": 1000000 }, "as": "keys" }],
+	"steps": [
+		{ "op": "good.create", "auth": "${keys.operator_key}", "input": { "symbol": "G${client}${round}" }, "as": "good" },
+		{ "op": "good.create", "auth": "${keys.operator_key}", "input": { "symbol": "G${client}${round}" }, "error": "symbol_taken" },
+		{ "op": "catalog.set", "auth": "${keys.operator_key}", "input": { "symbol": "${good.symbol}", "price_cents": 250, "available": 5 } },
+		{ "op": "recipe.set", "auth": "${keys.operator_key}", "input": { "id": "r${client}${round}", "inputs": [{ "symbol": "${good.symbol}", "qty": 1 }], "outputs": [{ "symbol": "${good.symbol}", "qty": 3 }], "cost_cents": 100, "duration_secs": 0, "refund_bps": 5000 }, "as": "recipe" },
+		{ "op": "recipe.set", "auth": "${keys.operator_key}", "input": { "id": "slow${client}${round}", "outputs": [{ "symbol": "${good.symbol}", "qty": 1 }], "cost_cents": 100, "duration_secs": 86400, "refund_bps": 5000 }, "as": "slow" },
+		{ "op": "player.provision", "auth": "${keys.game_key}", "input": { "external_id": "p${client}${round}" }, "as": "player", "expect": { "created": true } },
+		{ "op": "account.deposit", "auth": "${keys.operator_key}", "input": { "account_id": "${player.account_id}", "amount_cents": 1000 } },
+		{ "op": "purchase.create", "auth": "${player.api_key}", "input": { "trader_id": "${player.trader_id}", "symbol": "${good.symbol}", "qty": 2 }, "expect": { "total_cents": 500, "position_qty": 2, "available": 3 } },
+		{ "op": "purchase.create", "auth": "${player.api_key}", "input": { "trader_id": "${player.trader_id}", "symbol": "${good.symbol}", "qty": 3 }, "error": "insufficient_funds" },
+		{ "op": "job.start", "auth": "${player.api_key}", "input": { "trader_id": "${player.trader_id}", "recipe": "${recipe.id}" }, "expect": { "status": "running", "cost_cents": 100 } },
+		{ "op": "job.start", "auth": "${player.api_key}", "input": { "trader_id": "${player.trader_id}", "recipe": "${slow.id}" }, "as": "job" },
+		{ "op": "job.cancel", "auth": "${player.api_key}", "input": { "id": "${job.id}" }, "expect": { "status": "cancelled", "refunded_cents": 50 } },
+		{ "op": "transfer.create", "auth": "${player.api_key}", "input": { "from_account_id": "${player.account_id}", "to_account_id": "nobody", "amount_cents": 1 }, "error": "unknown_account" },
+		{ "op": "wallet.get", "auth": "${player.api_key}", "input": { "wallet_id": "${player.wallet_id}" }, "expect": { "balance_cents": 350 } }
+	],
+	"finally": [
+		{ "op": "world.reconcile", "after_ms": 1000, "auth": "${keys.operator_key}", "expect": { "valid": true, "issues": [], "players_checked": "${total}", "jobs_running": 0, "minted_cents": 1012000 } },
+		{ "op": "catalog.list", "auth": "${keys.game_key}", "count": { "items": "${total}" } }
+	]
+}

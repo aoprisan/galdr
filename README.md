@@ -64,6 +64,8 @@ subscribe clients to topics (`docs/feeds.md`, `examples/quotes`, `just quotes-ch
 Outside services (`Service.http`, `Op.calls`) are real HTTP calls the host makes for an
 op, with secrets from the environment and a stable key for every retry
 (`docs/services.md`, `examples/checkout`, `just services-check`).
+`Op.every` runs an op at an interval and `Op.admin` keeps one for the command line
+(`docs/schedules.md`); `examples/economy`, a game's economy, uses both (`docs/economy.md`).
 `docs/deployment.md` says how to run an app in production (`just operate-check`).
 An app is one executable for Linux, macOS or Windows, built from any of them
 (`docs/release.md`, Targets).

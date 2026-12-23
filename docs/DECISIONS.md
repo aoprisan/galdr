@@ -2,6 +2,30 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-23: `examples/economy` (`docs/economy.md`) and what it needed. bifrost is pinned at
+  `9848ceb`, a commit after v0.10.0, for its scheduled ops and group commit; move the pin to its
+  next release tag.
+  - `Op.every`: bifrost's scheduled ops. `load` still sees only the input; giving it a
+    clock would have changed every op's signature. The host resolves "now" in a condition
+    (`Query.lte_now`) and tells `decide` the same instant (`loaded.now_ms`).
+  - `Query.refs` and `Query.gt_loaded` read what an earlier query loaded. The alternative, a
+    second round of `load` that sees rows, would run app code between reads and need a new
+    entrypoint; following a stored id covers what the economy needed. The price: a row must
+    hold the ids it will be asked about.
+  - `Query.sums` counts and adds up in the store, because checking a million entries in
+    `decide` would mean loading them.
+  - `Op.admin` and `<app> call`: the first credential has to come from somewhere, and an op
+    keeps its schema, idempotency and trace. `call` reaches every op, since whoever can run it
+    can open the database file anyway.
+  - `Maybe`: Roc's optional fields leave a member out; an API that promises `null` needs a
+    type for it. Not a `Try`, whose encoding is already a tag.
+  - Compiler (`nightly-2026-12-15-ab2d50c`), both a crash of `roc build` in monotyping
+    while `roc check` passes: a generic function that takes a parameterised alias
+    (`Found(row) : Try(row, [NotFound])`; write the `Try` out, with `_none` for the error),
+    and in two ops a wallet as `Try(row, [NotFound])` beside the same row type in a `List`
+    (load both with `Query.refs`).
+  - Compiler: `{ running }` with one field is a block, not a record, so an effect got a
+    number; write `{ running: running }`. The host refuses such a row ("not an object").
 - 2026-12-23: bifrost is pinned to its release tag `v0.10.0`, which has the same files (and
   package hash) as the commit pinned before it.
 - 2026-12-22: `Any`, and JSON names Roc cannot spell.

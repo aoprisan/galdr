@@ -6,6 +6,7 @@ vendor/
 /accounts
 /quotes
 /checkout
+/economy
 host/.zig-cache/
 host/zig-out/
 *.sqlite
