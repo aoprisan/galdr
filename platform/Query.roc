@@ -7,6 +7,8 @@ import JsonText
 ## - `find` loads the list of rows whose `field` equals `value`.
 ## - `all` loads every row of the table, ordered by id.
 ## - `page` loads one page of the rows that match, in an order, and the next page's cursor.
+## - `refs` loads the rows whose ids stand in a field of rows loaded before it.
+## - `sums` counts and adds up a whole table, however long it is.
 ## - `mine` and `find_mine` are `by_id` and `find` with the caller's subject (`Op.auth`)
 ##   as the id or value; with no caller, `Err(NotFound)` and no rows.
 ##
@@ -20,10 +22,12 @@ Query := [
 	Mine({ key : Str, table : Str }),
 	FindMine({ key : Str, table : Str, field : Str }),
 	Topics({ key : Str }),
+	Sums({ key : Str, table : Str, by : Str, fields : List(Str) }),
+	Refs({ key : Str, table : Str, from : Str, field : Str }),
 	Page({ key : Str, table : Str, filter : List({ field : Str, compare : Str, value : Str }), order : { field : Str, desc : Bool }, after : Str, limit : U64 }),
 ].{
 	## A condition of `page` on one field: `eq`, `eq_given`, `eq_caller`, `gt`, `gte`,
-	## `lt`, `lte`. `value` is JSON text.
+	## `lt`, `lte`, `lte_now`, `gt_loaded`. `value` is JSON text.
 	Condition : { field : Str, compare : Str, value : Str }
 
 	## The order of `page`: `asc`, `desc` or `by_id_order`.
@@ -32,6 +36,11 @@ Query := [
 	## Load one row by id, under the key `table`.
 	by_id : Str, Str -> Query
 	by_id = |table, id| ById({ key: table, table, id })
+
+	## `by_id` with the result under `key`, so that one op can load two rows of a table:
+	## `Query.by_id_as("payer", "wallet", input.from)`.
+	by_id_as : Str, Str, Str -> Query
+	by_id_as = |key, table, id| ById({ key, table, id })
 
 	## Load the rows of `table` whose `field` equals `value`, under `key`.
 	find : Str, Str, Str, Str -> Query
@@ -48,6 +57,34 @@ Query := [
 	## Load the rows of `table` whose `field` is the caller's subject, under `key`.
 	find_mine : Str, Str, Str -> Query
 	find_mine = |key, table, field| FindMine({ key, table, field })
+
+	## Follow references: load the rows of `table` whose ids are in `field` (a `Str` or a
+	## `List(Str)`) of the rows that the earlier query with the key `from` loaded, under
+	## `key`:
+	##
+	## ```
+	## load: |input| [Query.by_id("job", input.id), Query.refs("owner", "wallet", "job", "wallet_id")],
+	## ```
+	##
+	## `loaded.owner` is a `List(Wallet)`: each row once, in the order it is first named,
+	## without those that do not exist; empty when `from` found nothing. Works from every
+	## kind of query, and from another `refs`.
+	refs : Str, Str, Str, Str -> Query
+	refs = |key, table, from, field| Refs({ key, table, from, field })
+
+	## Count the rows of `table` and add up whole-number `fields` of theirs, by the `Str`
+	## in their field `by` (`""` for all rows together), under `key`:
+	##
+	## ```
+	## load: |_| [Query.sums("wallets", "wallet", "kind", ["balance_cents"])],
+	## # loaded.wallets : List({ kind : Str, rows : I64, balance_cents : I64 })
+	## ```
+	##
+	## Reads every row, without the limit of `all` and without handing the rows to
+	## `decide`; keep running totals in a row instead when a busy op needs them. A row
+	## without one of the fields adds nothing to it, one without `by` counts under "".
+	sums : Str, Str, Str, List(Str) -> Query
+	sums = |key, table, by, fields| Sums({ key, table, by, fields })
 
 	## Load one page of the rows of `table` that meet every condition of `filter`:
 	##
@@ -103,6 +140,16 @@ Query := [
 	## `field` is less than or equal to `value`.
 	lte = |field, value| { field, compare: "lte", value: Json.to_str(value) }
 
+	## `field`, in milliseconds since 1970 as `loaded.now_ms` is, is now or earlier: what
+	## is due. A row without the field is never due.
+	lte_now : Str -> Query.Condition
+	lte_now = |field| { field, compare: "lte_now", value: "null" }
+
+	## `field` is greater than `of` of the row that the earlier query with the key `from`
+	## loaded: read on from a stored position. Without that row, anything goes.
+	gt_loaded : Str, Str, Str -> Query.Condition
+	gt_loaded = |field, from, of| { field, compare: "gt_loaded", value: JsonText.object([("from", JsonText.str(from)), ("field", JsonText.str(of))]) }
+
 	## Smallest first, ties by id. Rows without the field come first.
 	asc : Str -> Query.Order
 	asc = |field| { field, desc: Bool.False }
@@ -137,6 +184,10 @@ Query := [
 				JsonText.object([("kind", JsonText.str("find_caller")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("field", JsonText.str(field))])
 			Topics({ key }) =>
 				JsonText.object([("kind", JsonText.str("topics")), ("key", JsonText.str(key))])
+			Sums({ key, table, by, fields }) =>
+				JsonText.object([("kind", JsonText.str("sums")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("by", JsonText.str(by)), ("fields", JsonText.array(fields.map(JsonText.str)))])
+			Refs({ key, table, from, field }) =>
+				JsonText.object([("kind", JsonText.str("refs")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("from", JsonText.str(from)), ("field", JsonText.str(field))])
 			Page({ key, table, filter, order, after, limit }) => {
 				conditions = filter.map(|c| JsonText.object([("field", JsonText.str(c.field)), ("compare", JsonText.str(c.compare)), ("value", c.value)]))
 				JsonText.object([("kind", JsonText.str("page")), ("key", JsonText.str(key)), ("table", JsonText.str(table)), ("where", JsonText.array(conditions)), ("order", JsonText.str(order.field)), ("desc", if order.desc "true" else "false"), ("after", JsonText.str(after)), ("limit", limit.to_str())])
@@ -148,6 +199,10 @@ expect Query.to_json(Query.by_id("customer", "c1")) == "{\"kind\":\"by_id\",\"ke
 expect Query.to_json(Query.find("by_name", "customer", "name", "Acme")) == "{\"kind\":\"find\",\"key\":\"by_name\",\"table\":\"customer\",\"field\":\"name\",\"value\":\"Acme\"}"
 expect Query.to_json(Query.mine("member")) == "{\"kind\":\"by_caller\",\"key\":\"member\",\"table\":\"member\"}"
 expect Query.to_json(Query.find_mine("notes", "note", "owner")) == "{\"kind\":\"find_caller\",\"key\":\"notes\",\"table\":\"note\",\"field\":\"owner\"}"
+expect Query.to_json(Query.refs("owner", "wallet", "job", "wallet_id")) == "{\"kind\":\"refs\",\"key\":\"owner\",\"table\":\"wallet\",\"from\":\"job\",\"field\":\"wallet_id\"}"
+expect Query.to_json(Query.sums("w", "wallet", "kind", ["cents"])) == "{\"kind\":\"sums\",\"key\":\"w\",\"table\":\"wallet\",\"by\":\"kind\",\"fields\":[\"cents\"]}"
+expect Query.to_json(Query.by_id_as("payer", "wallet", "w1")) == "{\"kind\":\"by_id\",\"key\":\"payer\",\"table\":\"wallet\",\"id\":\"w1\"}"
+expect Query.gt_loaded("seq", "box", "cursor").value == "{\"from\":\"box\",\"field\":\"cursor\"}"
 expect Query.to_json(Query.topics("mine")) == "{\"kind\":\"topics\",\"key\":\"mine\"}"
 
 expect {

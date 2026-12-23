@@ -39,6 +39,10 @@ nothing to write for it:
 }
 ```
 
+`setup` is a list of steps an operator makes before the server starts, as `<app> call` does;
+operator ops (`Op.operator`) can only be called there. Every client and `finally` can use the
+answers it names with `as`; `examples/economy/sim.json` gets its keys so.
+
 Each client works through `steps` `rounds` times. `finally` runs once, after everyone is
 done and the network is healed. Unknown members are refused.
 
@@ -47,6 +51,7 @@ done and the network is healed. Unknown members are refused.
 | `op` | The operation. The simulator sends an `Idempotency-Key` when the op needs one. |
 | `input` | Its input. Default `{}`. |
 | `as` | Names the answer's `data` for later steps. |
+| `after_ms` | Wait this long first, on the simulated clock, for what a scheduled op (`Op.every`) does by itself. |
 | `auth` | A bearer credential to call with, such as `"${member.token}"`. |
 | `error` | The error code the call must end with. Without it the call must succeed. |
 | `expect` | Members of `data` and the values they must have. |

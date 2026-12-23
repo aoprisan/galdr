@@ -13,7 +13,7 @@ Effect := [
 	Money({ amount_cents : U64, currency : Str, to : Str }),
 	MoneyThrough({ service : Str, request : Str, label : Str }),
 	Notify({ to : Str, message : Str }),
-	Credential({ subject : Str }),
+	Credential({ subject : Str, label : Str }),
 	Revoke({ subject : Str }),
 	Put({ table : Str, id : Str, fields : Str }),
 	Remove({ table : Str, id : Str }),
@@ -67,9 +67,16 @@ Effect := [
 	## `<credential>`. Callers send it as `Authorization: Bearer <token>`, and ops
 	## declared with `Op.auth` read the subject as `loaded.caller`. A `Write` effect.
 	issue_credential : Str -> Effect
-	issue_credential = |subject| Credential({ subject: subject })
+	issue_credential = |subject| Credential({ subject, label: "" })
 
-	## Revoke every credential issued for `subject`. A `Write` effect.
+	## `issue_credential` with the token under `loaded.external.<label>`, so that one op
+	## can issue several.
+	issue_credential_as : Str, Str -> Effect
+	issue_credential_as = |label, subject| Credential({ subject, label })
+
+	## Revoke every credential issued for `subject`. A `Write` effect. Next to an
+	## `issue_credential` for the same subject it withdraws the old ones and keeps the
+	## new ones, in whichever order they stand; return them from the same `decide`.
 	revoke_credentials : Str -> Effect
 	revoke_credentials = |subject| Revoke({ subject: subject })
 
@@ -181,8 +188,10 @@ Effect := [
 				JsonText.object([("kind", JsonText.str("money")), ("amount_cents", amount_cents.to_str()), ("currency", JsonText.str(currency)), ("to", JsonText.str(to))])
 			Notify({ to, message }) =>
 				JsonText.object([("kind", JsonText.str("notify")), ("to", JsonText.str(to)), ("message", message)])
-			Credential({ subject }) =>
-				JsonText.object([("kind", JsonText.str("credential")), ("subject", JsonText.str(subject))])
+			Credential({ subject, label }) => {
+				base = [("kind", JsonText.str("credential")), ("subject", JsonText.str(subject))]
+				JsonText.object(if label.is_empty() base else base.append(("as", JsonText.str(label))))
+			}
 			Revoke({ subject }) =>
 				JsonText.object([("kind", JsonText.str("revoke")), ("subject", JsonText.str(subject))])
 			Put({ table, id, fields }) =>
@@ -220,6 +229,7 @@ expect Effect.class(Effect.insert("t", "i", { a: 1.U64 })) == Write
 expect Effect.to_json(Effect.notify("gd-a", { type: "inbox" })) == "{\"kind\":\"notify\",\"to\":\"gd-a\",\"message\":{\"type\":\"inbox\"}}"
 expect Effect.to_json(Effect.notify_all({ type: "market" })) == "{\"kind\":\"notify\",\"to\":\"\",\"message\":{\"type\":\"market\"}}"
 expect Effect.to_json(Effect.issue_credential("gd-a")) == "{\"kind\":\"credential\",\"subject\":\"gd-a\"}"
+expect Effect.to_json(Effect.issue_credential_as("key", "gd-a")) == "{\"kind\":\"credential\",\"subject\":\"gd-a\",\"as\":\"key\"}"
 expect Effect.class(Effect.revoke_credentials("gd-a")) == Write
 expect Effect.to_json(Effect.remove("quote", "A")) == "{\"kind\":\"remove\",\"table\":\"quote\",\"id\":\"A\"}"
 expect Effect.to_json(Effect.send("sink", { topic: "q/A" })) == "{\"kind\":\"send\",\"source\":\"sink\",\"message\":{\"topic\":\"q/A\"}}"

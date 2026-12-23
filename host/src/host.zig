@@ -223,12 +223,14 @@ fn isMigrated(arena: std.mem.Allocator, described: galdr.App, store: *bifrost_ho
 /// The largest file `call NAME @FILE` reads.
 const max_call_file = 64 << 20;
 
-/// `call NAME [JSON | @FILE] [--key KEY]`: run one op on GALDR_DB and print its envelope.
+/// `call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]`: run one op on GALDR_DB and print its
+/// envelope. `--as` makes the call as that subject, for ops with `Op.auth`.
 /// Without `--key` a call gets a new key, so running the command twice does it twice.
 fn callOne(args: []const []const u8) c_int {
     var body: []const u8 = "{}";
     var key: ?[]const u8 = null;
-    const usage = "usage: call NAME [JSON | @FILE] [--key KEY]";
+    var subject: ?[]const u8 = null;
+    const usage = "usage: call NAME [JSON | @FILE] [--key KEY] [--as SUBJECT]";
     if (args.len == 0) {
         std.log.err(usage, .{});
         return 2;
@@ -238,6 +240,9 @@ fn callOne(args: []const []const u8) c_int {
         if (std.mem.eql(u8, args[i], "--key") and i + 1 < args.len) {
             i += 1;
             key = args[i];
+        } else if (std.mem.eql(u8, args[i], "--as") and i + 1 < args.len) {
+            i += 1;
+            subject = args[i];
         } else if (i == 1) {
             body = args[i];
         } else {
@@ -281,6 +286,7 @@ fn callOne(args: []const []const u8) c_int {
         .path = std.fmt.allocPrint(arena, "/op/{s}", .{op.name}) catch return 1,
         .body = body,
         .idempotency_key = key orelse std.fmt.allocPrint(arena, "call-{x}", .{&random}) catch return 1,
+        .subject = subject,
         .caller = "operator",
     });
     const out = std.Io.File.stdout();
@@ -551,6 +557,13 @@ fn simServer(init: std.process.Init, store: *bifrost_host.Store) anyerror!void {
     }, null, .stand_in);
 }
 
+/// A `setup` step of a scenario: what `<app> call` does, on the simulation's store.
+fn simCall(io: std.Io, arena: std.mem.Allocator, store: *bifrost_host.Store, op: []const u8, key: []const u8, body: []const u8) []const u8 {
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.installFor(g_sim_app, roc_runtime, .operate), .store = store, .externals = galdr.externals, .hold_lock = true };
+    const path = std.fmt.allocPrint(arena, "/op/{s}", .{op}) catch return "";
+    return app.handle(arena, .{ .method = .POST, .path = path, .body = body, .idempotency_key = key, .caller = "cli" }).body;
+}
+
 fn simKeyed(op: []const u8) bool {
     for (g_sim_app.ops) |o| if (std.mem.eql(u8, o.name, op)) return o.key_required;
     return false;
@@ -632,13 +645,13 @@ fn simulateHere(args: []const []const u8) c_int {
             return 1;
         };
         const scenario = simulator.parse(arena, text) catch return 1;
-        for ([_][]const simulator.Step{ scenario.steps, scenario.finally }) |steps| for (steps) |s| {
+        for ([_][]const simulator.Step{ scenario.setup, scenario.steps, scenario.finally }) |steps| for (steps) |s| {
             for (g_sim_app.ops) |o| (if (std.mem.eql(u8, o.name, s.op)) break) else {
                 std.log.err("{s}: the app has no op {s}", .{ path, s.op });
                 return 1;
             }
         };
-        const r = simulator.run(gpa, &scenario, simServer, simKeyed, options) catch |e| {
+        const r = simulator.run(gpa, &scenario, simServer, simCall, simKeyed, options) catch |e| {
             if (e == error.OutOfMemory) std.log.err("sim: out of memory", .{});
             return 1;
         };
