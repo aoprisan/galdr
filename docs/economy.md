@@ -39,6 +39,8 @@ simulated world with cuts and kills and reconciles the books after it.
 ## Limits
 
 - `Query.all` loads at most 10,000 rows. `catalog.list` and `world.reconcile` load every good.
+- About 1,100 transfers per second with 32 connections; bifrost's `docs/economy.md` has the
+  numbers beside those of the other two.
 - Every call that writes to the log changes the same row, so calls run one after another and a
   plan is stale as soon as another call has written.
 - A retry is recognised for `GALDR_RETRY_DAYS` (30). A reward's `source` is remembered forever.
