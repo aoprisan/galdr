@@ -163,7 +163,10 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
       Windows by CI (`tests/smoke.py`); `build-release` gives the same bytes on every x86-64
       Linux machine; ops that only read run beside the others (`just readers-check`);
       `just bench` measures Roc ops with bifrost's benchmark.
-- [ ] **M27: next.** Candidates: renames in live messages and source events; the roc-awesome
+- [x] **M27: files, countries, operator ops.** `Service.multipart`, `Service.secret_query`,
+      `Service.answer_failures`, `Service.geoip` (`GALDR_GEOIP`), `Op.operator` and
+      `<app> call`, for the Garden game's server. Checked by `just services-check`.
+- [ ] **M28: next.** Candidates: renames in live messages and source events; the roc-awesome
       entry (the maintainer's).
 
 ## Definition of done

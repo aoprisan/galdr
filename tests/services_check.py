@@ -5,10 +5,10 @@ gate, traces, replay, and that secrets stay in the host. Standard library only.
 
 usage: services_check.py CHECKOUT_BINARY PORT TRANSPORT
 """
-import http.client, http.server, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, email, http.client, http.server, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 
 BIN, PORT, TRANSPORT = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-PAY_KEY, MAIL_KEY = "sk_secret_payments", "secret-mail-token"
+PAY_KEY, MAIL_KEY, LABELS_KEY = "sk_secret_payments", "secret-mail-token", "secret-labels&key"
 seen, script, acted = [], [], {}
 
 
@@ -16,7 +16,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
     """Answers from `script` if it holds something, else acts once per idempotency key."""
 
     def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode("latin-1")
         seen.append({"path": self.path, "headers": dict(self.headers), "body": body})
         step = script.pop(0) if script else None
         if step == "hang":
@@ -95,17 +95,21 @@ def status_of(o):
 
 with tempfile.TemporaryDirectory() as tmp:
     log = f"{tmp}/log"
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GALDR_", "PAYMENTS_", "MAIL_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GALDR_", "PAYMENTS_", "MAIL_", "LABELS_"))}
     env |= {"PORT": str(PORT), "GALDR_DB": f"{tmp}/app.sqlite", "GALDR_TRANSPORT": TRANSPORT}
     open(log, "w").close()
+    open(f"{tmp}/ranges.csv", "w").write("10.0.0.0,10.255.255.255,DE\n127.0.0.0,127.255.255.255,RO\n")
 
     # Without its secrets the app refuses to serve, and names them.
     bare = subprocess.run([BIN], env=env, capture_output=True, text=True, timeout=20)
-    check(bare.returncode == 1 and "PAYMENTS_KEY is not set" in bare.stderr and "MAIL_TOKEN is not set" in bare.stderr, "started without secrets", bare.stderr)
+    check(bare.returncode == 1 and "PAYMENTS_KEY is not set" in bare.stderr and "MAIL_TOKEN is not set" in bare.stderr and "LABELS_KEY is not set" in bare.stderr, "started without secrets", bare.stderr)
 
     env |= {
         "PAYMENTS_KEY": PAY_KEY + "\n",
         "MAIL_TOKEN": MAIL_KEY,
+        "LABELS_KEY": LABELS_KEY,
+        "GALDR_SERVICE_LABEL_READ_URL": base + "/label?lang=en",
+        "GALDR_GEOIP": f"{tmp}/ranges.csv",
         "GALDR_SERVICE_PAY_CHARGE_URL": base + "/v1/customers/{customer}/charges",
         "GALDR_SERVICE_MAIL_SEND_URL": base + "/mail",
     }
@@ -130,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
         status, res = call("order.pay", "a1", {"order_id": o})
         check(status == 202 and not seen, "a payment ran without approval", res)
         approve = [BIN, "approvals", "approve", res["approval"].rsplit("/", 1)[1]]
-        bare_env = {k: v for k, v in env.items() if not k.startswith(("PAYMENTS_", "MAIL_"))}
+        bare_env = {k: v for k, v in env.items() if not k.startswith(("PAYMENTS_", "MAIL_", "LABELS_"))}
 
         # The payment service is down: the approval stays, and the next one sends its key.
         script[:] = [(503, {}, "")]
@@ -219,6 +223,35 @@ with tempfile.TemporaryDirectory() as tmp:
         script[:] = [(200, {}, '{"id":"ch_x"}'), (422, {}, "bad address")]
         status, res = call("order.pay", "m1", {"order_id": o})
         check(res["data"]["receipt"] == "refused with 422" and status_of(o) == "paid", "refused receipt", res)
+
+        # A picture as a file part, the key in the query, the caller's country from the
+        # host's ranges; and a service whose failures the op itself answers for.
+        seen.clear()
+        jpeg = bytes([0xFF, 0xD8, 0xFF, 0, 13, 10])
+        picture = {"picture": base64.b64encode(jpeg).decode()}
+        script[:] = [(200, {}, '{"text":"To: Ann"}')]
+        status, res = call("parcel.scan", "g1", picture)
+        check(status == 200 and res["data"] == {"text": "To: Ann", "country": "RO"}, "scan", res)
+        kind = {k.lower(): v for k, v in seen[0]["headers"].items()}["content-type"]
+        parts = email.message_from_bytes(f"Content-Type: {kind}\r\n\r\n".encode() + seen[0]["body"].encode("latin-1")).get_payload()
+        check(kind.startswith("multipart/form-data") and parts[0].get_payload(decode=True) == jpeg and parts[0].get_filename() == "parcel.jpg" and parts[1].get_payload() == "top", "multipart", seen)
+        check(seen[0]["path"] == "/label?lang=en&api-key=secret-labels%26key", "the key in the query", seen)
+        trace = request(f"/_agent/trace/{res['trace']}")[1]
+        check("secret-labels" not in trace + open(log).read(), "the key in the query is in the trace or the log", trace)
+        for i, (step, want) in enumerate([((503, {}, "busy"), {"status": 503, "why": "busy"}), ((429, {}, ""), {"status": 429, "why": ""}), ("drop", {"status": 0, "why": "no answer"}), ("hang", {"status": 0, "why": "timeout"})]):
+            script[:] = [step]
+            status, res = call("parcel.scan", f"g{i + 2}", picture)
+            check(status == 422 and res["error"]["code"] == "unreadable" and json.loads(res["error"]["detail"]) == want, f"a failure for decide: {step}", res)
+
+        # An operator op: nobody reaches it from outside; the command runs it beside the server.
+        o = order()
+        check(call("order.settle", "x1", {"order_id": o})[0] == 404 and "order.settle" not in request("/_agent/ops")[1] + request("/openapi.json")[1] + request("/llms.txt")[1], "an operator op is served")
+        done = subprocess.run([BIN, "call", "order.settle", json.dumps({"order_id": o})], env=bare_env, capture_output=True, text=True)
+        check(done.returncode == 0 and json.loads(done.stdout)["ok"] and status_of(o) == "paid", "call", done)
+        open(f"{tmp}/missing.json", "w").write('{"order_id":"none"}')
+        done = subprocess.run([BIN, "call", "order.settle", f"@{tmp}/missing.json", "--key", "k"], env=bare_env, capture_output=True, text=True)
+        check(done.returncode == 1 and json.loads(done.stdout)["error"]["code"] == "order_not_found", "a call that fails", done)
+        check(subprocess.run([BIN, "call", "order.nope"], env=bare_env, capture_output=True).returncode == 1, "a call of no op")
 
         # Outages roll back and are retried with the same key, so the charge is one.
         for i, broken in enumerate([(503, {}, ""), (429, {}, ""), "drop"]):
@@ -328,4 +361,4 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         server.terminate()
         check(server.wait(10) == 0, "exit status")
-print(f"services-check ({TRANSPORT}): secrets, approvals (outage, writes meanwhile, kill, no server), a commit cut off, encoding, refusals, retries, timeout, two payments at once, stop, redirect, trace and replay ok")
+print(f"services-check ({TRANSPORT}): secrets, approvals (outage, writes meanwhile, kill, no server), a commit cut off, encoding, refusals, retries, timeout, files, failures as answers, countries, operator ops, two payments at once, stop, redirect, trace and replay ok")

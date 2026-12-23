@@ -15,7 +15,8 @@ import Effect
 ## - `{"event":"message","data":...}` for each message (`topic` too, from `mqtt`);
 ## - `{"event":"tick"}` every `every` milliseconds, when `every` is not 0.
 ##
-## `on_event`'s `loaded` holds the queries' rows and `now` (RFC 3339), as an op's does.
+## `on_event`'s `loaded` holds the queries' rows, `now` (RFC 3339) and `now_ms`
+## (milliseconds), as an op's does.
 Source := {
 	name : Str,
 	descriptor : Str,

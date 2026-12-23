@@ -209,6 +209,7 @@ pub fn ingest(feed: host.Feed, arena: std.mem.Allocator, i: usize, event: []cons
         }) |p| break :blk try std.fmt.allocPrint(arena, "{{\"ok\":false,\"error\":{f}}}", .{std.json.fmt(p.title, .{})});
         try w.writeAll("\"now\":");
         try galdr.writeJsonStr(w, try galdr.nowRfc3339(arena, now_ns));
+        try w.print(",\"now_ms\":{d}", .{@divFloor(now_ns, std.time.ns_per_ms)});
         try w.writeByte('}');
 
         const decided = galdr.parseReply(arena, try g_runtime.ingest(g_runtime.ctx, arena, src.name, event, aw.written())) orelse

@@ -13,7 +13,9 @@
 //! that changed. `invoicing approvals [list [--all] | approve ID [REASON] | reject ID
 //! [REASON]]` is how a human decides on calls waiting for approval, and `invoicing jobs
 //! [list [--all] | cancel ID]` shows and cancels background jobs; both work on GALDR_DB
-//! while the server runs. `invoicing sim <scenario.json>...` runs the server and its
+//! while the server runs. `invoicing call NAME [JSON | @FILE] [--key KEY]` runs one op,
+//! operator ops (`Op.operator`) included, on GALDR_DB, beside a running server too.
+//! `invoicing sim <scenario.json>...` runs the server and its
 //! clients in a simulated world with faults and kills (`sim.zig`, docs/simulation.md).
 const std = @import("std");
 const builtin = @import("builtin");
@@ -76,12 +78,18 @@ fn main(argc: c_int, argv: [*][*:0]u8) callconv(.c) c_int {
         for (args, 1..) |*a, i| a.* = std.mem.span(argv[i]);
         return admin(args);
     }
+    if (std.mem.eql(u8, arg, "call")) {
+        const args = std.heap.smp_allocator.alloc([]const u8, @intCast(argc - 2)) catch return 1;
+        defer std.heap.smp_allocator.free(args);
+        for (args, 2..) |*a, i| a.* = std.mem.span(argv[i]);
+        return callOne(args);
+    }
     if (std.mem.eql(u8, arg, "migrate")) {
         const dry = argc == 3 and std.mem.eql(u8, std.mem.span(argv[2]), "--dry-run");
         if (argc == 2 or dry) return migrateDb(dry);
     }
     if (arg.len > 0) {
-        std.log.err("usage: {s} [--describe | --check-host | migrate [--dry-run] | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ...]", .{std.mem.span(argv[0])});
+        std.log.err("usage: {s} [--describe | --check-host | migrate [--dry-run] | replay <record.json>... | sim <scenario.json>... | approvals ... | jobs ... | call NAME ...]", .{std.mem.span(argv[0])});
         return 2;
     }
     return serve();
@@ -195,6 +203,92 @@ fn migrateDb(dry_run: bool) c_int {
     return 0;
 }
 
+/// Whether the database has every migration of this version; logs why not. A command that
+/// runs an op would otherwise read and write rows in another shape.
+fn isMigrated(arena: std.mem.Allocator, described: galdr.App, store: *bifrost_host.Store) bool {
+    const list = galdr.migrations(arena, described.migrations, rocMigrate) catch return false;
+    switch (bifrost_host.migrate.pending(store, arena, list) catch |e| {
+        _ = adminFailed("checking migrations", e);
+        return false;
+    }) {
+        .refused => |why| std.log.err("galdr: {s}", .{why}),
+        .todo => |t| {
+            if (t.len == 0) return true;
+            std.log.err("galdr: the database lacks migrations of this version: start the server or run `migrate` first", .{});
+        },
+    }
+    return false;
+}
+
+/// The largest file `call NAME @FILE` reads.
+const max_call_file = 64 << 20;
+
+/// `call NAME [JSON | @FILE] [--key KEY]`: run one op on GALDR_DB and print its envelope.
+/// Without `--key` a call gets a new key, so running the command twice does it twice.
+fn callOne(args: []const []const u8) c_int {
+    var body: []const u8 = "{}";
+    var key: ?[]const u8 = null;
+    const usage = "usage: call NAME [JSON | @FILE] [--key KEY]";
+    if (args.len == 0) {
+        std.log.err(usage, .{});
+        return 2;
+    }
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--key") and i + 1 < args.len) {
+            i += 1;
+            key = args[i];
+        } else if (i == 1) {
+            body = args[i];
+        } else {
+            std.log.err(usage, .{});
+            return 2;
+        }
+    }
+
+    const gpa = std.heap.smp_allocator;
+    var env: abi.RocEnv = .{ .allocator = gpa, .roc_io = abi.RocIo.default() };
+    var roc_host: abi.RocHost = undefined;
+    useRocEnv(&env, &roc_host);
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    if (body.len > 1 and body[0] == '@') body = std.Io.Dir.cwd().readFileAlloc(io, body[1..], arena, .limited(max_call_file)) catch |e| {
+        std.log.err("{s}: cannot read ({s})", .{ body[1..], @errorName(e) });
+        return 1;
+    };
+    const described = describedApp(arena, &roc_host) orelse return 1;
+    const op = for (described.ops) |o| {
+        if (std.mem.eql(u8, o.name, args[0]) and o.live == null) break o;
+    } else return notice("the app has no op {s}", args[0]);
+    var store = openStore(arena) orelse return 1;
+    defer store.close();
+    if (!isMigrated(arena, described, &store)) return 1;
+    const app: bifrost_host.App = .{ .io = io, .routes = galdr.installFor(described, roc_runtime, .operate), .store = &store, .externals = galdr.externals, .hold_lock = true, .max_body = max_call_file };
+    // Only an op that calls out needs the services and their secrets.
+    if (op.classes.contains(.external) or op.classes.contains(.money)) {
+        if (!startServices(io, gpa, arena)) return 1;
+    }
+    defer galdr.stopServices();
+    var random: [8]u8 = undefined;
+    io.random(&random);
+    const res = app.handle(arena, .{
+        .method = .POST,
+        .path = std.fmt.allocPrint(arena, "/op/{s}", .{op.name}) catch return 1,
+        .body = body,
+        .idempotency_key = key orelse std.fmt.allocPrint(arena, "call-{x}", .{&random}) catch return 1,
+        .caller = "operator",
+    });
+    const out = std.Io.File.stdout();
+    out.writeStreamingAll(io, res.body) catch return 1;
+    out.writeStreamingAll(io, "\n") catch return 1;
+    return if (res.status < 300) 0 else 1;
+}
+
 /// `approvals ...` and `jobs ...`: the human side of the approval gate, and job admin.
 fn admin(args: []const []const u8) c_int {
     const gpa = std.heap.smp_allocator;
@@ -212,20 +306,7 @@ fn admin(args: []const []const u8) c_int {
     var store = openStore(arena) orelse return 1;
     defer store.close();
     const app: bifrost_host.App = .{ .io = io, .routes = galdr.install(described, roc_runtime), .store = &store, .externals = galdr.externals, .hold_lock = true };
-    if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
-        // The op would read and write rows in a shape this database does not have yet.
-        const list = galdr.migrations(arena, described.migrations, rocMigrate) catch return 1;
-        switch (bifrost_host.migrate.pending(&store, arena, list) catch |e| return adminFailed("checking migrations", e)) {
-            .refused => |why| {
-                std.log.err("galdr: {s}", .{why});
-                return 1;
-            },
-            .todo => |t| if (t.len > 0) {
-                std.log.err("galdr: the database lacks migrations of this version: start the server or run `migrate` first", .{});
-                return 1;
-            },
-        }
-    }
+    if (args.len > 1 and std.mem.eql(u8, args[1], "approve") and !isMigrated(arena, described, &store)) return 1;
     // Without a server, approving runs the op here, outside calls and their secrets included.
     if (args.len > 1 and std.mem.eql(u8, args[1], "approve")) {
         const lock = bifrost_host.ServerLock.take(io, arena, &store) catch |e| return adminFailed("looking for a server", e);
