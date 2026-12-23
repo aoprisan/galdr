@@ -2,6 +2,21 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-23: What the Garden game's multiplayer server needed (aoprisan/garden,
+  `server-galdr/`). `examples/checkout` uses all of it, checked by `just services-check`.
+  - `Service.multipart`, `Service.secret_query`: Pl@ntNet takes a photograph as a file part
+    and its key in the URL. The host adds the key when it starts, escaped, so it is in no
+    trace or log.
+  - `Service.answer_failures`: an identification that cannot be had is an answer for the
+    player, with its own status, not a 500 to retry. Not the default, because rolling back
+    and retrying with the same key is what keeps a charge single.
+  - `Service.geoip`: a country by address. The file has 700,000 ranges, so it is looked up in
+    the host and not in Roc, and as a service, so that a trace holds the answer.
+  - `Op.operator` and `<app> call`: loading data and changing settings on the server's
+    machine, as bifrost's `runWith` has it. No route, MCP tool or discovery entry (rule
+    operator-only). Without `--key` each call has a new key: bifrost derives it from the body,
+    and loading the same file a second time did nothing.
+
 - 2026-12-23: bifrost is pinned to its release tag `v0.10.0`, which has the same files (and
   package hash) as the commit pinned before it.
 - 2026-12-22: `Any`, and JSON names Roc cannot spell.

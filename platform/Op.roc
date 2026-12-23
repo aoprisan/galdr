@@ -13,6 +13,7 @@ Op := {
 	name : Str,
 	descriptor : Str,
 	no_auto_approve : Bool,
+	operator : Bool,
 	gated : Bool,
 	problems : List(Str),
 	next_ops : List(Str),
@@ -91,6 +92,7 @@ Op := {
 			name: decl.name,
 			descriptor: descriptor_json,
 			no_auto_approve: Bool.False,
+			operator: Bool.False,
 			gated: effects.any(|e| e == "money" or e == "irreversible"),
 			problems,
 			next_ops: next.map(|n| n.op),
@@ -158,6 +160,17 @@ Op := {
 	## Ops that `no_auto_approve` marked (host-only; not part of the descriptor).
 	is_no_auto_approve : Op -> Bool
 	is_no_auto_approve = |op| op.no_auto_approve
+
+	## Keep the op for whoever runs the server: nobody can call it over HTTP or MCP, no
+	## discovery document lists it, and `<app> call NAME [JSON | @FILE] [--key KEY]` runs
+	## it on `GALDR_DB`, also while the server runs. For settings, loading data and
+	## repairs. It has no `Op.http` and no live channel (rule operator-only).
+	operator : Op -> Op
+	operator = |op| { ..op, operator: Bool.True }
+
+	## Ops that `operator` marked (host-only; not part of the descriptor).
+	is_operator : Op -> Bool
+	is_operator = |op| op.operator
 
 	## `op` with `"key": json` appended to its descriptor.
 	with_field : Op, Str, Str -> Op
@@ -407,6 +420,13 @@ Op := {
 			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| !names.contains(n)).map(|n| "${op.name}: next names unknown op ${n}")),
 		)
 		unbound = ops.keep_if(|op| op.http.method.is_empty() and (op.http.status != 0 or !op.http.location.is_empty() or op.http.key_optional or !op.http.errors.is_empty() or !op.http.body.is_empty() or op.http.max_body != 0)).map(|op| "${op.name}: http_status, http_location, http_key_optional, http_error, http_body and http_max_body need Op.http first")
+		operators = ops.keep_if(is_operator)
+		operator_problems = operators.keep_if(|op| is_live(op) or !op.http.method.is_empty())
+			.map(|op| "${op.name}: an operator op is reached only with `<app> call`; drop Op.http, Op.live_command and Op.live_connect (rule operator-only)")
+		hidden_next = ops.fold(
+			[],
+			|acc, op| List.concat(acc, op.next_ops.keep_if(|n| operators.map(name).contains(n)).map(|n| "${op.name}: next names ${n}, which callers cannot reach (rule operator-only)")),
+		)
 		live = ops.keep_if(is_live)
 		live_problems = live.fold(
 			[],
@@ -423,7 +443,7 @@ Op := {
 		live_dupes = commands.keep_if(|c| commands.keep_if(|d| d == c).len() > 1).map(|c| "live command ${c}: named by more than one op")
 		connects = live.keep_if(|op| op.live.connect)
 		connect_dupes = if connects.len() > 1 ["live_connect: more than one op (${Str.join_with(connects.map(|op| op.name), ", ")})"] else []
-		[own, dupes, unknown, unbound, live_problems, live_dupes, connect_dupes].fold([], List.concat)
+		[own, dupes, unknown, unbound, operator_problems, hidden_next, live_problems, live_dupes, connect_dupes].fold([], List.concat)
 	}
 }
 
@@ -514,6 +534,9 @@ expect Op.is_no_auto_approve(Op.no_auto_approve(test_op("thing.drop", [Write, Ir
 expect !Op.is_no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))
 expect Op.check([Op.no_auto_approve(test_op("thing.drop", [Write, Irreversible], KeyRequired, []))]) == []
 expect Op.check([Op.no_auto_approve(test_op("thing.put", [Write], KeyRequired, []))]) == ["thing.put: no_auto_approve needs a Money or Irreversible effect"]
+expect Op.check([Op.operator(test_op("thing.load", [Write], KeyRequired, []))]) == []
+expect Op.check([Op.http(Op.operator(test_op("thing.load", [Write], KeyRequired, [])), Post, "/things")]) == ["thing.load: an operator op is reached only with `<app> call`; drop Op.http, Op.live_command and Op.live_connect (rule operator-only)"]
+expect Op.check([Op.operator(test_op("thing.load", [Read], None, [])), test_op("thing.get", [Read], None, [{ error: Gone, op: "thing.load", why: "load it" }])]) == ["thing.get: next names thing.load, which callers cannot reach (rule operator-only)"]
 expect Op.check([test_op("thing.put", [Write], None, [])]) == ["thing.put: an op with a non-read effect needs idempotency: KeyRequired"]
 
 expect Op.check([test_op("thing.get", [Read], KeyRequired, [])]) == ["thing.get: a read-only op takes idempotency: None"]

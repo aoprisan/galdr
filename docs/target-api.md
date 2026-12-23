@@ -136,8 +136,8 @@ message_id = match loaded.?external { Ok(r) => r.mail_send.message_id, Err(_) =>
 ```
 
 Op modifiers wrap `Op.define`: `Op.job` (run in the background), `Op.cost(op, units)`
-(charged against the caller's budget, `GALDR_COST_BUDGET`), and `Op.no_auto_approve`
-(a gated op that always waits for a human).
+(charged against the caller's budget, `GALDR_COST_BUDGET`), `Op.no_auto_approve`
+(a gated op that always waits for a human), and `Op.operator` (only `<app> call` runs it).
 
 ## 4. Open design questions (resolve in order)
 

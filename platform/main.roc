@@ -47,6 +47,7 @@ describe_for_host = |{}|
 		("agent_contract", JsonText.str("0.3")),
 		("ops", JsonText.array(ops.map(Op.descriptor))),
 		("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
+		("operator", JsonText.array(ops.keep_if(Op.is_operator).map(|op| JsonText.str(Op.name(op))))),
 		("http", JsonText.array(ops.keep_oks(Op.http_json))),
 		("context", JsonText.array(ops.keep_oks(Op.context_json))),
 		("live", JsonText.array(ops.keep_oks(Op.live_json))),
