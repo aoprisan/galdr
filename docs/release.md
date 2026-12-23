@@ -65,6 +65,10 @@ machine had the same SHA-256 (2026-12-23). Before 0.7.0 a local build had anothe
 - **v0.8.1** (2026-12-23, agent-contract v0.3.0, bifrost v0.11.1; a good token is no longer
   answered 401 now and then): https://github.com/aoprisan/galdr/releases/tag/v0.8.1, archive
   `27xY6p5xdTAjNL3HxjGhochoDrZwzUmmgpZU4Q9BLydF.tar.zst`, with SBOM.
+- **v0.9.0** (2026-12-23, agent-contract v0.3.0, bifrost v0.12.0; scheduled ops, queries that
+  follow and add up rows, writes that share a disk flush, MCP 2026-07-28):
+  https://github.com/aoprisan/galdr/releases/tag/v0.9.0, archive
+  `81qJMgTbQj6QNTpYcwojCBFWQ61yg1F9WEH41WGwB1M8.tar.zst`, with SBOM.
 
 ## Targets
 
