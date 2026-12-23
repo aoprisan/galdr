@@ -2,6 +2,8 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-23: bifrost is pinned to its release tag `v0.10.0`, which has the same files (and
+  package hash) as the commit pinned before it.
 - 2026-12-22: `Any`, and JSON names Roc cannot spell.
   - `Any` is a type for a JSON value of any shape, in inputs, outputs and rows. Its schema is
     `{}`, numbers keep their text, and more than 64 levels are refused.

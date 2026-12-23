@@ -4,9 +4,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
-        // Pinned by commit until v0.10.0 is tagged (docs/DECISIONS.md).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#0f8ea389d4048cc7daf1d1189d5d29567ea6584b",
+            .url = "git+https://github.com/aoprisan/bifrost#v0.10.0",
             .hash = "bifrost-0.10.0-IQych1WvDQCSPfkkz8W_kv5cvoQsCpQBsKHjYYOb7ZNU",
         },
         // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
