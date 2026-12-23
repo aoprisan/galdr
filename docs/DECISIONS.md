@@ -2,9 +2,8 @@
 
 Newest first: date, decision, why.
 
-- 2026-12-23: `examples/economy` (`docs/economy.md`) and what it needed. bifrost is pinned at
-  `026cbcd`, a commit after v0.11.1, for its scheduled ops, group commit, MCP 2026-07-28 and
-  the credential check's fix; move the pin to its next release tag.
+- 2026-12-23: `examples/economy` (`docs/economy.md`) and what it needed. Version 0.9.0
+  pins bifrost `v0.12.0` for its scheduled ops, group commit and MCP 2026-07-28.
   - `Op.every`: bifrost's scheduled ops. `load` still sees only the input; giving it a
     clock would have changed every op's signature. The host resolves "now" in a condition
     (`Query.lte_now`) and tells `decide` the same instant (`loaded.now_ms`).
