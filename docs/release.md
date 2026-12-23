@@ -30,7 +30,7 @@ just bundle
 The last line printed is the platform URL for the app header:
 
 ```roc
-app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
+app [ops, sources, migrations] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
 ```
 
 The archive name is a content hash. `build-release` makes the host libraries the same bytes
@@ -53,6 +53,11 @@ machine had the same SHA-256 (2026-12-23). Before 0.7.0 a local build had anothe
 - **v0.4.0** (2026-12-16, agent-contract v0.3.0; input checks in the schemas):
   https://github.com/aoprisan/galdr/releases/tag/v0.4.0, archive
   `CdbQs1E4gc3aHrEmcLAouhkfcduPnctZaNh81yUmQGEX.tar.zst`, with SBOM.
+- **v0.5.0** and **v0.6.0** (2026-12-16) are tags without a bundle: they were not made by the
+  workflow. Use v0.7.0.
+- **v0.7.0** (2026-12-23, agent-contract v0.3.0, bifrost v0.10.0; Windows):
+  https://github.com/aoprisan/galdr/releases/tag/v0.7.0, archive
+  `7fVxqY5f12kyiQKNg1TJ33gJRqmQKjybTAK8fzbFjjAF.tar.zst`, with SBOM.
 
 ## Targets
 
@@ -69,7 +74,9 @@ roc build main.roc --target=x64mingw --output=app.exe
 
 `.github/workflows/release.yml` runs `just test` and then `just bundle` on every push to
 `main`, as a dry run that publishes nothing. To cut a release, run the workflow
-manually (workflow_dispatch) on `main` with a version such as `0.1.0`. It:
+manually (workflow_dispatch) on `main` with a version such as `0.1.0`. Do not draft the
+release or push its tag by hand: a release made that way has no bundle, and the workflow
+fails when the version exists. It:
 
 - creates the tag `v<version>` at the commit it built;
 - uploads the archive, the SBOM and `SHA256SUMS`;

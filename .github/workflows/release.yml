@@ -76,7 +76,7 @@ jobs:
             echo "galdr v$VERSION: an agent-native web platform for Roc, with a Zig host."
             echo
             echo '```roc'
-            echo "app [ops] { pf: platform \"$url\" }"
+            echo "app [ops, sources, migrations] { pf: platform \"$url\" }"
             echo '```'
             echo
             echo "Targets: x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl, x64mingw (Windows)."
