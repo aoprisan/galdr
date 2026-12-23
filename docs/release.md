@@ -62,6 +62,9 @@ machine had the same SHA-256 (2026-12-23). Before 0.7.0 a local build had anothe
   services, countries by address, operator ops, less work per call):
   https://github.com/aoprisan/galdr/releases/tag/v0.8.0, archive
   `4Md3iD6K9f27taQrZmsBRADZHXWsqs18ZLqvwxM5Xg4P.tar.zst`, with SBOM.
+- **v0.8.1** (2026-12-23, agent-contract v0.3.0, bifrost v0.11.1; a good token is no longer
+  answered 401 now and then): https://github.com/aoprisan/galdr/releases/tag/v0.8.1, archive
+  `27xY6p5xdTAjNL3HxjGhochoDrZwzUmmgpZU4Q9BLydF.tar.zst`, with SBOM.
 
 ## Targets
 
