@@ -228,7 +228,7 @@ serve-and-hurl port +files:
 # The platform bundle (.tar.zst) for every target, in `dir`, with an SBOM, plus the
 # release gate: the invoicing app, built from the bundle as a user would get it,
 # replays the fixtures and passes the whole contract suite (docs/release.md).
-bundle dir=".zig-cache/release-platform" version="0.7.0":
+bundle dir=".zig-cache/release-platform" version="0.8.0":
     #!/usr/bin/env bash
     set -euo pipefail
     blueprint run build-release

@@ -2,10 +2,9 @@
 
 Newest first: date, decision, why.
 
-- 2026-12-23: bifrost is pinned to commit `af51851`, after its v0.10.0: it keeps compiled SQL
-  statements and goes over big bodies fewer times, so small calls take 15 to 40% less time
-  (bifrost's `docs/bench.md`). Nothing in the wire format or the database changed. Pin the tag
-  again once bifrost has released it.
+- 2026-12-23: Version 0.8.0 pins bifrost's release tag `v0.11.0`. It keeps compiled SQL statements
+  and goes over big bodies fewer times, so small calls take 15 to 40% less time (bifrost's
+  `docs/bench.md`). Nothing in the wire format or the database changed.
 - 2026-12-23: What the Garden game's multiplayer server needed (aoprisan/garden,
   `server-galdr/`). `examples/checkout` uses all of it, checked by `just services-check`.
   - `Service.multipart`, `Service.secret_query`: Pl@ntNet takes a photograph as a file part
