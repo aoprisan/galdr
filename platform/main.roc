@@ -44,7 +44,7 @@ import JsonText
 describe_for_host : {} -> Str
 describe_for_host = |{}|
 	JsonText.object([
-		("galdr", JsonText.str("0.8.1")),
+		("galdr", JsonText.str("0.9.0")),
 		("agent_contract", JsonText.str("0.3")),
 		("ops", JsonText.array(ops.map(Op.descriptor))),
 		("no_auto_approve", JsonText.array(ops.keep_if(Op.is_no_auto_approve).map(|op| JsonText.str(Op.name(op))))),
