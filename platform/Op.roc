@@ -40,7 +40,8 @@ Op := {
 	## - `checks`: rules on the parsed input a type cannot state (`Check`); the first
 	##   failure is a 400 `invalid_input` before any query runs.
 	## - `load`: the queries to run for an input; results arrive in `decide`'s `loaded`,
-	##   with `now` (RFC 3339) and `idempotency_key` added by the host.
+	##   with `now` (RFC 3339, whole seconds), `now_ms` (the same instant in
+	##   milliseconds since 1970, an `I64`) and `idempotency_key` added by the host.
 	## - `errors`: every domain error `decide` can return.
 	## - `next`: per error, ops that help fix it.
 	define = |decl| {
@@ -201,8 +202,7 @@ Op := {
 	http_key_optional = |op| with_http(op, |h| { ..h, key_optional: Bool.True })
 
 	## The status a domain error gets on the route (it is 422 otherwise):
-	## `Op.http_error(op, InvoiceNotFound, 404)`. 400 to 499 except 401, 403, 407, 428
-	## and 429, or 500 to 599.
+	## `Op.http_error(op, InvoiceNotFound, 404)`. Any from 400 to 599.
 	http_error = |op, err, status| {
 		code = JsonText.snake_case(JsonText.tag(Json.to_str(err)).name)
 		with_http(op, |h| { ..h, errors: h.errors.append({ code, status }) })

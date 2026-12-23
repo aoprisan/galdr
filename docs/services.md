@@ -81,6 +81,7 @@ world has changed. Check everything that can fail before naming a call.
 The host reads secrets when it starts, and refuses to serve (or to run
 `approvals approve` without a server) while one is missing. They do not reach Roc, traces, replay records
 or logs. Requests and answers do appear in traces, so do not put a secret in a request.
+A request over 64 KiB (an upload) is kept there as its size and hash only.
 
 `GALDR_SERVICE_<NAME>_URL`, e.g. `GALDR_SERVICE_MAIL_SEND_URL`, replaces a service's URL,
 for staging and tests.

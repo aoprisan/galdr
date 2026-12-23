@@ -75,7 +75,7 @@ type. Optional input fields are Roc optional fields (`currency ?: Str`). `checks
 rules a type cannot (lengths, ranges, list sizes, allowed strings) with the JSON Pointer
 each one reports as `path` in a 400 `invalid_input`.
 `loaded` is a record: one field per query key (`by_id` gives `Try(row, [NotFound])`, `find`
-gives `List(row)`), plus `now` and `idempotency_key`, which the host adds. The working
+gives `List(row)`), plus `now`, `now_ms` (milliseconds since 1970) and `idempotency_key`, which the host adds. The working
 example is `examples/invoicing/main.roc`.
 
 Two behaviours come from the declaration and need no code in `decide`:

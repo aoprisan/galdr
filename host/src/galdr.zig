@@ -638,6 +638,7 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
     writeJsonStr(w, try nowRfc3339(arena, c.now_ns)) catch return error.OutOfMemory;
+    w.print(",\"now_ms\":{d}", .{@divFloor(c.now_ns, std.time.ns_per_ms)}) catch return error.OutOfMemory;
     w.writeAll(",\"caller\":") catch return error.OutOfMemory;
     writeJsonStr(w, split.caller) catch return error.OutOfMemory;
     w.print(",\"request\":{s}", .{split.request}) catch return error.OutOfMemory;
@@ -704,6 +705,10 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.StoreFailed,
             };
+            if (c.tx.calls.items.len > 0) {
+                const made_call = &c.tx.calls.items[c.tx.calls.items.len - 1];
+                made_call.request = try tracedRequest(arena, made_call.request);
+            }
             if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
             writeJsonStr(&ew.writer, call.key) catch return error.OutOfMemory;
             ew.writer.print(":{s}", .{response}) catch return error.OutOfMemory;
@@ -987,6 +992,15 @@ fn decideOnce(op: *const OpInfo, c: *const host.Call, input: []const u8, loaded:
 /// answered in `loaded.external.credential_issue` with the token.
 /// `key`: the call's member of `loaded.external`.
 const ExternalCall = struct { service: []const u8, key: []const u8, request: []const u8, money: bool, builtin: bool = false, subject: []const u8 = "" };
+
+/// What a trace keeps of a request to a service: a big one (an upload) as its size and hash,
+/// as bifrost keeps big inputs. Nothing reads it back: a replay uses the recorded answers.
+fn tracedRequest(arena: std.mem.Allocator, request: []const u8) ![]const u8 {
+    if (request.len <= host.App.trace_input_max) return request;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(request, &digest, .{});
+    return std.fmt.allocPrint(arena, "{{\"_elided\":{{\"bytes\":{d},\"sha256\":\"{x}\"}}}}", .{ request.len, digest });
+}
 
 /// The outside calls of a decision, in order, with each request as JSON text: each
 /// `external` effect, and each `money` effect as a call to `outside.money_service` with
@@ -1472,6 +1486,18 @@ test "live call writes; find reads them; replay is idempotent" {
     try testing.expectEqual(@as(usize, 1), rows.len);
     try testing.expectEqualStrings("x", strField(rows[0], "id").?);
     try testing.expectEqual(@as(usize, 0), field(field((try h.post("/op/t.find", "", null, "{\"name\":\"b\"}")).v, "data").?, "rows").?.array.items.len);
+}
+
+test "a big request to a service is traced as its size and hash" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("{\"a\":1}", try tracedRequest(arena, "{\"a\":1}"));
+    const photo = try arena.alloc(u8, host.App.trace_input_max + 1);
+    @memset(photo, 'x');
+    const kept = try tracedRequest(arena, photo);
+    try testing.expect(std.mem.startsWith(u8, kept, "{\"_elided\":{\"bytes\":65537,\"sha256\":\""));
+    try testing.expect(kept.len < 128);
 }
 
 test "external: two-phase decide; plans call nothing; retries answer the same id" {

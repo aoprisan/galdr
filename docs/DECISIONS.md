@@ -16,6 +16,10 @@ Newest first: date, decision, why.
     machine, as bifrost's `runWith` has it. No route, MCP tool or discovery entry (rule
     operator-only). Without `--key` each call has a new key: bifrost derives it from the body,
     and loading the same file a second time did nothing.
+  - `loaded.now_ms`, beside `now`: offers, swaps and gifts are ordered and expire by the
+    millisecond, and `now` has whole seconds. Ops and sources both have it.
+  - A request to a service over 64 KiB is traced as its size and hash, as bifrost traces big
+    inputs: a player's photograph must not stay in the database of a call that failed.
 
 - 2026-12-23: bifrost is pinned to its release tag `v0.10.0`, which has the same files (and
   package hash) as the commit pinned before it.
