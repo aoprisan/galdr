@@ -2,6 +2,9 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-23: bifrost's release tag `v0.11.1`. Now and then a call with a good token was answered
+  401; a token the server fails to check is now a 500 with `retryable` true. Nothing in the
+  database changed. Galdr 0.8.0 still has the fault.
 - 2026-12-23: Version 0.8.0 pins bifrost's release tag `v0.11.0`. It keeps compiled SQL statements
   and goes over big bodies fewer times, so small calls take 15 to 40% less time (bifrost's
   `docs/bench.md`). Nothing in the wire format or the database changed.
