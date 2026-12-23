@@ -24,6 +24,10 @@ const Allocator = std.mem.Allocator;
 const bifrost_host = @import("bifrost_host");
 const norn = @import("norn");
 
+/// Makes one operator's call (`<app> call`) on `store`, before any server runs; returns the
+/// envelope.
+pub const CallFn = *const fn (io: Io, arena: Allocator, store: *bifrost_host.Store, op: []const u8, key: []const u8, body: []const u8) []const u8;
+
 /// Starts the app's server on `io` and `store`; returns only when it stops.
 pub const ServerFn = *const fn (init: std.process.Init, store: *bifrost_host.Store) anyerror!void;
 
@@ -40,6 +44,8 @@ pub const Step = struct {
     input: json.Value = .{ .object = .empty },
     /// A bearer credential to call with, usually `"${member.token}"`.
     auth: []const u8 = "",
+    /// Wait this long first, on the simulated clock: for what a scheduled op does by itself.
+    after_ms: u32 = 0,
     /// Name later steps use for this step's `data`: `"${name.field}"`.
     as: []const u8 = "",
     /// The domain or framework error code this call must end with, instead of ok.
@@ -56,6 +62,9 @@ pub const Scenario = struct {
     clients: u32 = 3,
     /// How often each client works through `steps`.
     rounds: u32 = 4,
+    /// Calls an operator makes before the server starts, as `<app> call` does: the only way
+    /// to admin ops. Every other step can use their answers.
+    setup: []const Step = &.{},
     steps: []const Step,
     /// Calls made once, after every client is done and the network is healed.
     finally: []const Step = &.{},
@@ -80,8 +89,11 @@ const Run = struct {
     scenario: *const Scenario,
     keyed: *const fn (op: []const u8) bool,
     server: ServerFn,
+    call: CallFn,
     options: Options,
     store: *bifrost_host.Store,
+    /// The answers of `setup`.
+    vars: Vars = .empty,
     done: [max_clients]std.ArrayList(Done) = @splat(.empty),
     heard: usize = 0,
     attempts: usize = 0,
@@ -303,6 +315,7 @@ const Client = struct {
     /// Make `step`'s call and check its answer. Returns the body sent and the answer.
     fn play(c: *Client, step: *const Step, vars: *const Vars, key: []const u8) !struct { []const u8, Answer } {
         const r = current;
+        if (step.after_ms > 0) try c.io.sleep(.fromMilliseconds(step.after_ms), .awake);
         const body = render(c.arena, step.input, vars) catch |err| return r.violate("{s}: cannot fill in `input` ({s})", .{ step.op, @errorName(err) });
         try c.authorize(step, vars);
         const a = try c.call(step.op, key, body);
@@ -357,7 +370,7 @@ fn clientWork(init: std.process.Init) !void {
     var c: Client = .{ .io = init.io, .arena = init.arena.allocator(), .hc = .{ .allocator = init.gpa, .io = init.io } };
     defer c.hc.deinit();
     for (0..r.scenario.rounds) |round| {
-        var vars: Vars = .empty;
+        var vars = try r.vars.clone(c.arena);
         try vars.put(c.arena, "client", number(id));
         try vars.put(c.arena, "round", number(round));
         for (r.scenario.steps, 0..) |*step, i| {
@@ -403,7 +416,7 @@ fn check(init: std.process.Init) !void {
         if (!a.ok or !std.mem.eql(u8, data, d.data))
             return r.violate("{s} {s}: sent again with its key {s} it answers {s}, not {s}", .{ d.op, d.body, d.key, data, d.data });
     };
-    var vars: Vars = .empty;
+    var vars = try r.vars.clone(c.arena);
     try vars.put(c.arena, "clients", number(r.scenario.clients));
     try vars.put(c.arena, "rounds", number(r.scenario.rounds));
     try vars.put(c.arena, "total", number(r.scenario.clients * r.scenario.rounds));
@@ -411,6 +424,21 @@ fn check(init: std.process.Init) !void {
         const key = if (r.keyed(step.op)) try std.fmt.allocPrint(c.arena, "sim-finally-{d}", .{i}) else "";
         _, const a = try c.play(step, &vars, key);
         if (step.as.len > 0) try vars.put(c.arena, step.as, a.data);
+    }
+}
+
+/// `setup`, on a store no server has yet: a fixed clock and entropy, the same in every run.
+fn setUp(r: *Run) !void {
+    var sim: bifrost_host.Sim = .init(1);
+    for (r.scenario.setup, 0..) |*step, i| {
+        const body = render(r.arena, step.input, &r.vars) catch |err| return r.violate("{s}: cannot fill in `input` ({s})", .{ step.op, @errorName(err) });
+        const key = try std.fmt.allocPrint(r.arena, "sim-setup-{d}", .{i});
+        const text = r.call(sim.io(), r.arena, r.store, step.op, key, body);
+        const env = json.parseFromSliceLeaky(json.Value, r.arena, text, .{ .allocate = .alloc_always }) catch return r.violate("{s}: no JSON: {s}", .{ step.op, text });
+        if (env != .object) return r.violate("{s}: no envelope: {s}", .{ step.op, text });
+        const a = try answerOf(step.op, env);
+        if (!a.ok) return r.violate("{s} {s}: got error {s}", .{ step.op, body, a.code });
+        if (step.as.len > 0) try r.vars.put(r.arena, step.as, a.data);
     }
 }
 
@@ -426,6 +454,7 @@ fn hosts(s: *const Scenario) []const []const u8 {
 
 fn play(w: *norn.World, calm: bool) !void {
     const r = current;
+    try setUp(r);
     try w.spawnMain("srv", serverMain, .{});
     for (hosts(r.scenario)) |h| try w.spawnMain(h, clientMain, .{ .args = &.{ "client", h[1..] } });
     if (!calm) try disturb(w);
@@ -525,13 +554,13 @@ pub const Summary = struct { seeds: u32, attempts: usize, retries: usize, cuts: 
 /// Run `scenario` calmly once, then once per seed with faults. On the first failure,
 /// print what broke, what the world was doing and the seed, and return
 /// `error.SimulationFailed`.
-pub fn run(gpa: Allocator, scenario: *const Scenario, server: ServerFn, keyed: *const fn (op: []const u8) bool, options: Options) error{ SimulationFailed, OutOfMemory }!Summary {
+pub fn run(gpa: Allocator, scenario: *const Scenario, server: ServerFn, call: CallFn, keyed: *const fn (op: []const u8) bool, options: Options) error{ SimulationFailed, OutOfMemory }!Summary {
     var calm_arena: std.heap.ArenaAllocator = .init(gpa);
     defer calm_arena.deinit();
     var calm_options = options;
     calm_options.faults = .none;
     calm_options.new_keys = false;
-    var calm: Run = .{ .arena = calm_arena.allocator(), .scenario = scenario, .keyed = keyed, .server = server, .options = calm_options, .store = undefined };
+    var calm: Run = .{ .arena = calm_arena.allocator(), .scenario = scenario, .keyed = keyed, .server = server, .call = call, .options = calm_options, .store = undefined };
     const reference, _ = try once(gpa, &calm, norn.World.default_seed, null);
 
     var sum: Summary = .{ .seeds = options.seeds.count, .attempts = 0, .retries = 0, .cuts = 0, .kills = 0, .records = reference.len, .digest = 0 };
@@ -541,7 +570,7 @@ pub fn run(gpa: Allocator, scenario: *const Scenario, server: ServerFn, keyed: *
         for (0..if (i < twice) 2 else 1) |_| {
             var arena_state: std.heap.ArenaAllocator = .init(gpa);
             defer arena_state.deinit();
-            var r: Run = .{ .arena = arena_state.allocator(), .scenario = scenario, .keyed = keyed, .server = server, .options = options, .store = undefined };
+            var r: Run = .{ .arena = arena_state.allocator(), .scenario = scenario, .keyed = keyed, .server = server, .call = call, .options = options, .store = undefined };
             _, const h = try once(gpa, &r, seed, reference);
             if (hash) |first| {
                 if (h != first) {

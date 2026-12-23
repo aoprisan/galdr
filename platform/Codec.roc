@@ -344,6 +344,19 @@ Codec := [].{
 			Parse => read_any(s, make)
 		}
 
+	## Read `null` at the cursor, or where the value starts and how to go on after it
+	## (`Maybe`). In Schema mode always the latter, with `null` as the alternative.
+	nullable : State -> [Null(State), Value(State, (State -> State))]
+	nullable = |s|
+		match s.mode {
+			Schema => Value(emit(s, "{\"anyOf\":["), |rest| emit(rest, ",{\"type\":\"null\"}]}"))
+			Parse =>
+				match literal(ws(s), "null") {
+					Ok(rest) => Null(rest)
+					Err(_) => Value(s, |rest| rest)
+				}
+		}
+
 	## How to write the JSON number `n` so that it stays the same value.
 	number_kind : Str -> [Whole(I128), Decimal(Dec), Float(F64), NoNumber]
 	number_kind = |n|

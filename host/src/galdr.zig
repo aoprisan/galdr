@@ -64,9 +64,18 @@ pub const OpInfo = struct {
     trace: ?host.TraceMode = null,
     /// The HTTP services the op may call (`Op.calls`).
     services: []const outside.Http = &.{},
+    /// The server calls it once in each interval of this many nanoseconds (`Op.every`).
+    every_ns: ?i64 = null,
+    /// Only `<app> call` runs it (`Op.admin`).
+    admin: bool = false,
     /// Fields called something else in JSON than in Roc (`Op.rename`). The schemas in
     /// `value` have the JSON names.
     renames: []const rename.Rename = &.{},
+
+    /// No client can call it: not part of the published contract.
+    pub fn hidden(op: OpInfo) bool {
+        return op.live != null or op.every_ns != null or op.admin;
+    }
 
     pub const Live = struct { command: []const u8, connect: bool };
 
@@ -227,6 +236,28 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         }
     }
 
+    if (root.object.get("every")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |ev| {
+            const name = try str(ev, "op");
+            const ms = field(ev, "every_ms") orelse return error.InvalidDescribe;
+            if (ms != .integer or ms.integer < 1) return error.InvalidDescribe;
+            for (ops) |*o| if (std.mem.eql(u8, o.name, name)) {
+                o.every_ns = ms.integer *| std.time.ns_per_ms;
+            };
+        }
+    }
+
+    if (root.object.get("admin")) |list| {
+        if (list != .array) return error.InvalidDescribe;
+        for (list.array.items) |v| {
+            if (v != .string) return error.InvalidDescribe;
+            for (ops) |*o| if (std.mem.eql(u8, o.name, v.string)) {
+                o.admin = true;
+            };
+        }
+    }
+
     if (root.object.get("trace")) |list| {
         if (list != .array) return error.InvalidDescribe;
         for (list.array.items) |tv| {
@@ -302,12 +333,12 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         no_auto = out;
     }
 
-    // Live-channel ops are not in the published contract.
+    // Ops no client can call are not in the published contract.
     var public: std.ArrayList(host.Descriptor) = .empty;
     var aw: std.Io.Writer.Allocating = .init(gpa);
     aw.writer.writeAll("[") catch return error.OutOfMemory;
     for (ops, descs) |op, desc| {
-        if (op.live != null) continue;
+        if (op.hidden()) continue;
         if (public.items.len > 0) aw.writer.writeAll(",") catch return error.OutOfMemory;
         aw.writer.writeAll(op.json) catch return error.OutOfMemory;
         try public.append(gpa, desc);
@@ -516,31 +547,41 @@ fn arr(v: std.json.Value, key: []const u8) DescribeError![]const std.json.Value 
 
 var route_table: [max_ops + 1]host.Route = undefined;
 
+/// Who the routes of `install` are for: the clients of a server, or whoever runs
+/// `<app> call`, who also gets the `Op.admin` ops.
+pub const Audience = enum { clients, operator };
+
 /// Install the op table and runtime, and return one route per op. Call once before
 /// serving (not thread-safe); the routes read the installed table.
-pub fn install(app: App, runtime: Runtime) []const host.Route {
+pub fn install(app: App, runtime: Runtime, audience: Audience) []const host.Route {
     g_ops = app.ops;
     g_runtime = runtime;
     outside.install(app.services);
-    for (app.ops, 0..) |op, i| route_table[i] = .{
-        .name = op.name,
-        .call = trampolines[i],
-        .idempotency_key_required = op.key_required,
-        .gated_effects = op.gated,
-        // Roc counts references atomically, so its code may run on several threads.
-        .reads_only = op.classes.count() == 1 and op.classes.contains(.read),
-        .job = op.job,
-        .cost = op.cost,
-        .http = op.http,
-        .auth = op.auth,
-        .context = op.context,
-        .live = op.live != null,
-        .trace = op.trace,
-    };
-    if (app.sources.len == 0) return route_table[0..app.ops.len];
+    var n: usize = 0;
+    for (app.ops, 0..) |op, i| {
+        if (op.admin and audience == .clients) continue;
+        route_table[n] = .{
+            .name = op.name,
+            .call = trampolines[i],
+            .idempotency_key_required = op.key_required,
+            .gated_effects = op.gated,
+            // Roc counts references atomically, so its code may run on several threads.
+            .reads_only = op.classes.count() == 1 and op.classes.contains(.read),
+            .job = op.job,
+            .cost = op.cost,
+            .http = op.http,
+            .auth = op.auth,
+            .context = op.context,
+            .live = op.live != null,
+            .trace = op.trace,
+            .every_ns = op.every_ns,
+        };
+        n += 1;
+    }
+    if (app.sources.len == 0) return route_table[0..n];
     // `/_agent/sources/{name}`: a REST-only route (hidden from `/op` and MCP).
-    route_table[app.ops.len] = sources.route();
-    return route_table[0 .. app.ops.len + 1];
+    route_table[n] = sources.route();
+    return route_table[0 .. n + 1];
 }
 
 fn routeFor(comptime i: usize) *const fn (*const host.Call) host.Outcome {
@@ -563,7 +604,7 @@ const trampolines = blk: {
 /// compared with the recorded one. Run it on a deterministic `io` (`host.Sim`) so plan
 /// tokens and expiry are reproducible; they are not part of the decision anyway.
 pub fn replay(io: std.Io, app: App, runtime: Runtime, arena: std.mem.Allocator, record_json: []const u8) !host.Replayed {
-    return host.replay(io, install(app, runtime), arena, record_json);
+    return host.replay(io, install(app, runtime, .operator), arena, record_json);
 }
 
 /// One call: never fails; every failure is a Problem.
@@ -605,11 +646,12 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     var aw: std.Io.Writer.Allocating = .init(arena);
     const w = &aw.writer;
     w.writeByte('{') catch return error.OutOfMemory;
-    if (try writeQueries(w, arena, c.tx, queries.array.items, split.caller)) |p| return .{ .err = p };
+    if (try writeQueries(w, arena, c.tx, queries.array.items, split.caller, c.now_ns)) |p| return .{ .err = p };
     w.writeAll("\"idempotency_key\":") catch return error.OutOfMemory;
     writeJsonStr(w, c.idempotency_key orelse "") catch return error.OutOfMemory;
     w.writeAll(",\"now\":") catch return error.OutOfMemory;
     writeJsonStr(w, try nowRfc3339(arena, c.now_ns)) catch return error.OutOfMemory;
+    w.print(",\"now_ms\":{d}", .{@divFloor(c.now_ns, std.time.ns_per_ms)}) catch return error.OutOfMemory;
     w.writeAll(",\"caller\":") catch return error.OutOfMemory;
     writeJsonStr(w, split.caller) catch return error.OutOfMemory;
     w.print(",\"request\":{s}", .{split.request}) catch return error.OutOfMemory;
@@ -649,12 +691,15 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
                 return .{ .err = p };
             };
             if (call.builtin) {
+                // Before the new one, so that the new one stays.
+                if (revokes(decided.effects, call.subject)) try c.tx.revokeCredentials(call.subject);
                 const token = c.tx.issueCredential(call.subject) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return error.StoreFailed,
                 };
                 if (i > 0) ew.writer.writeByte(',') catch return error.OutOfMemory;
-                ew.writer.writeAll("\"credential_issue\":") catch return error.OutOfMemory;
+                writeJsonStr(&ew.writer, call.key) catch return error.OutOfMemory;
+                ew.writer.writeByte(':') catch return error.OutOfMemory;
                 writeJsonStr(&ew.writer, token) catch return error.OutOfMemory;
                 continue;
             }
@@ -722,7 +767,11 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             continue;
         }
         if (std.mem.eql(u8, kind, "revoke")) {
-            try c.tx.revokeCredentials(strField(e, "subject").?);
+            const subject = strField(e, "subject").?;
+            const issued = for (calls) |call| {
+                if (call.builtin and std.mem.eql(u8, call.subject, subject)) break true;
+            } else false;
+            if (!issued) try c.tx.revokeCredentials(subject);
             continue;
         }
         if (std.mem.eql(u8, kind, "publish")) {
@@ -782,17 +831,22 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
 
 /// Run `queries` (from `roc_load` or `roc_ingest_load`) on `tx` and write each result
 /// as a `"key":value,` member of `loaded` (the caller writes the braces). `caller` is
-/// the subject `mine` queries use ("" for none). A malformed query is a Problem.
-pub fn writeQueries(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, queries: []const std.json.Value, caller: []const u8) RunError!?host.Problem {
+/// the subject `mine` queries use ("" for none), `now_ns` the call's time. A malformed
+/// query is a Problem.
+pub fn writeQueries(out: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, queries: []const std.json.Value, caller: []const u8, now_ns: i64) RunError!?host.Problem {
+    // Each result by itself, for the queries after it that follow it.
+    var earlier: Earlier = .{ .arena = arena };
+    var one: std.Io.Writer.Allocating = .init(arena);
+    const w = &one.writer;
     for (queries) |q| {
         const kind = strField(q, "kind") orelse return internal("query without kind", false);
         const key = strField(q, "key") orelse return internal("query without key", false);
-        writeJsonStr(w, key) catch return error.OutOfMemory;
-        w.writeByte(':') catch return error.OutOfMemory;
+        writeJsonStr(out, key) catch return error.OutOfMemory;
+        out.writeByte(':') catch return error.OutOfMemory;
         if (std.mem.eql(u8, kind, "topics")) {
             // The live-channel connection's topics (empty outside a live-channel op).
             const topics = try tx.topics();
-            w.print("{f},", .{std.json.fmt(topics, .{})}) catch return error.OutOfMemory;
+            out.print("{f},", .{std.json.fmt(topics, .{})}) catch return error.OutOfMemory;
             continue;
         }
         const table = strField(q, "table") orelse return internal("query without table", false);
@@ -821,17 +875,119 @@ pub fn writeQueries(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, q
                 try writeRows(w, found.bodies);
             }
         } else if (std.mem.eql(u8, kind, "page")) {
-            if (try writePage(w, arena, tx, table, q, caller)) |p| return p;
+            if (try writePage(w, arena, tx, table, q, caller, now_ns, &earlier)) |p| return p;
+        } else if (std.mem.eql(u8, kind, "sums")) {
+            if (try writeSums(w, arena, tx, table, q)) |p| return p;
+        } else if (std.mem.eql(u8, kind, "refs")) {
+            const from = strField(q, "from") orelse return internal("refs query without from", false);
+            const name = strField(q, "field") orelse return internal("refs query without field", false);
+            const rows = (try earlier.rows(from)) orelse return try notEarlier(arena, key, from);
+            var ids: std.array_hash_map.String(void) = .empty;
+            for (rows) |row| if (row == .object) {
+                const v = row.object.get(name) orelse continue;
+                for (if (v == .array) v.array.items else &.{v}) |id| {
+                    if (id != .string) {
+                        var p = internal("a query follows a field that holds no ids", false);
+                        p.detail = try std.fmt.allocPrint(arena, "\"{s}\" follows \"{s}\" of \"{s}\", which is {f}; follow a Str or a List(Str)", .{ key, name, from, std.json.fmt(id, .{}) });
+                        return p;
+                    }
+                    if (id.string.len > 0) try ids.put(arena, id.string, {});
+                }
+            };
+            var bodies: std.ArrayList([]const u8) = .empty;
+            for (ids.keys()) |id| if (try tx.get(table, id)) |body| try bodies.append(arena, body);
+            try writeRows(w, bodies.items);
         } else {
             return internal("unknown query kind", false);
         }
-        w.writeByte(',') catch return error.OutOfMemory;
+        const result = try one.toOwnedSlice();
+        out.print("{s},", .{result}) catch return error.OutOfMemory;
+        try earlier.results.put(arena, key, .{ .json = result });
     }
     return null;
 }
 
+/// What the queries of one call loaded so far, parsed only when a later one follows it.
+const Earlier = struct {
+    arena: std.mem.Allocator,
+    results: std.StringHashMapUnmanaged(struct { json: []const u8, rows: ?[]const std.json.Value = null }) = .empty,
+
+    /// The rows under `key`, however they were loaded; null when no query has that key.
+    fn rows(e: *Earlier, key: []const u8) RunError!?[]const std.json.Value {
+        const r = e.results.getPtr(key) orelse return null;
+        if (r.rows) |known| return known;
+        const v = std.json.parseFromSliceLeaky(std.json.Value, e.arena, r.json, .{}) catch return error.StoreFailed;
+        const list: []const std.json.Value = switch (v) {
+            .array => |a| a.items,
+            .object => |o| if (o.get("rows")) |page| page.array.items else if (o.get("Ok")) |row| try e.arena.dupe(std.json.Value, &.{row}) else &.{},
+            else => &.{},
+        };
+        r.rows = list;
+        return list;
+    }
+};
+
+fn notEarlier(arena: std.mem.Allocator, key: []const u8, from: []const u8) error{OutOfMemory}!host.Problem {
+    var p = internal("a query follows one that did not run before it", false);
+    p.detail = try std.fmt.allocPrint(arena, "\"{s}\" follows \"{s}\"; put the query with that key before it in load", .{ key, from });
+    return p;
+}
+
+/// One `Query.sums`: `[{"<by>":"...","rows":n,"<field>":sum,...}]`, the groups in the
+/// order they first appear by row id; without `by`, always the one group.
+fn writeSums(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, table: []const u8, q: std.json.Value) RunError!?host.Problem {
+    const by = strField(q, "by") orelse return internal("sums query without by", false);
+    const names = field(q, "fields") orelse return internal("sums query without fields", false);
+    if (names != .array) return internal("malformed sums query", false);
+    const fields = names.array.items;
+    for (fields) |f| if (f != .string) return internal("malformed sums query", false);
+    if (badName(table)) return try badQuery(arena, table, by);
+    // Per group: the number of rows, then a sum per field.
+    var groups: std.array_hash_map.String([]i128) = .empty;
+    if (by.len == 0) try groups.put(arena, "", try zeros(arena, fields.len + 1));
+    var after: ?[]const u8 = null;
+    while (true) {
+        const page = tx.select(table, .{ .after = after, .limit = 1000 }) catch |err| switch (err) {
+            error.InvalidCursor => return error.StoreFailed, // its own
+            else => |e| return e,
+        };
+        for (page.bodies) |body| {
+            const row = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch return error.StoreFailed;
+            const group = try groups.getOrPut(arena, if (by.len == 0) "" else strField(row, by) orelse "");
+            if (!group.found_existing) group.value_ptr.* = try zeros(arena, fields.len + 1);
+            const sums = group.value_ptr.*;
+            sums[0] += 1;
+            for (fields, sums[1..]) |f, *sum| switch (field(row, f.string) orelse .null) {
+                .integer => |n| sum.* += n,
+                .null => {},
+                else => |v| {
+                    var p = internal("a query adds up a field that is no whole number", false);
+                    p.detail = try std.fmt.allocPrint(arena, "\"{s}\" of {s} has {f}", .{ f.string, table, std.json.fmt(v, .{}) });
+                    return p;
+                },
+            };
+        }
+        after = page.next orelse break;
+    }
+    w.writeByte('[') catch return error.OutOfMemory;
+    for (groups.keys(), groups.values(), 0..) |name, sums, i| {
+        w.print("{s}{{\"rows\":{d}", .{ if (i > 0) "," else "", sums[0] }) catch return error.OutOfMemory;
+        if (by.len > 0) w.print(",{f}:{f}", .{ std.json.fmt(by, .{}), std.json.fmt(name, .{}) }) catch return error.OutOfMemory;
+        for (fields, sums[1..]) |f, sum| w.print(",{f}:{d}", .{ std.json.fmt(f.string, .{}), sum }) catch return error.OutOfMemory;
+        w.writeByte('}') catch return error.OutOfMemory;
+    }
+    w.writeByte(']') catch return error.OutOfMemory;
+    return null;
+}
+
+fn zeros(arena: std.mem.Allocator, n: usize) error{OutOfMemory}![]i128 {
+    const all = try arena.alloc(i128, n);
+    @memset(all, 0);
+    return all;
+}
+
 /// One `Query.page`: `{"rows":[...],"next_cursor":"..."}`, the cursor "" on the last page.
-fn writePage(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, table: []const u8, q: std.json.Value, caller: []const u8) RunError!?host.Problem {
+fn writePage(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, table: []const u8, q: std.json.Value, caller: []const u8, now_ns: i64, earlier: *Earlier) RunError!?host.Problem {
     const conditions = field(q, "where") orelse return internal("page query without where", false);
     const order = strField(q, "order") orelse return internal("page query without order", false);
     const after = strField(q, "after") orelse return internal("page query without after", false);
@@ -854,7 +1010,20 @@ fn writePage(w: *std.Io.Writer, arena: std.mem.Allocator, tx: *host.Tx, table: [
             try where.append(arena, .{ .field = name, .value = try std.json.Stringify.valueAlloc(arena, caller, .{}) });
             continue;
         }
+        if (std.mem.eql(u8, compare, "lte_now")) {
+            try where.append(arena, .{ .field = name, .compare = .lte, .value = try std.fmt.allocPrint(arena, "{d}", .{@divFloor(now_ns, std.time.ns_per_ms)}) });
+            continue;
+        }
         const value = field(c, "value") orelse return internal("page condition without value", false);
+        if (std.mem.eql(u8, compare, "gt_loaded")) {
+            const from = strField(value, "from") orelse return internal("gt_loaded condition without from", false);
+            const of = strField(value, "field") orelse return internal("gt_loaded condition without field", false);
+            const rows = (try earlier.rows(from)) orelse return try notEarlier(arena, strField(q, "key").?, from);
+            const bound = if (rows.len > 0 and rows[0] == .object) rows[0].object.get(of) orelse continue else continue;
+            if (bound != .integer and bound != .float and bound != .string) return internal("a query compares with a field that is no number or text", false);
+            try where.append(arena, .{ .field = name, .compare = .gt, .value = try std.json.Stringify.valueAlloc(arena, bound, .{}) });
+            continue;
+        }
         if (value == .object or value == .array) {
             var p = internal("a query compares with a record or a list", false);
             p.detail = try std.fmt.allocPrint(arena, "the condition on \"{s}\" of {s} has {f}; compare with a Str, a number or a Bool", .{ name, table, std.json.fmt(value, .{}) });
@@ -980,7 +1149,7 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
             });
         } else if (std.mem.eql(u8, kind, "credential")) {
             const subject = strField(e, "subject").?;
-            try out.append(arena, .{ .service = "credential.issue", .key = "credential_issue", .request = subject, .money = false, .builtin = true, .subject = subject });
+            try out.append(arena, .{ .service = "credential.issue", .key = strField(e, "as") orelse "credential_issue", .request = subject, .money = false, .builtin = true, .subject = subject });
         } else if (std.mem.eql(u8, kind, "money")) {
             try out.append(arena, .{
                 .service = outside.money_service,
@@ -995,6 +1164,14 @@ fn externalEffects(arena: std.mem.Allocator, effects: std.json.Value) error{OutO
         }
     }
     return out.items;
+}
+
+/// Whether `effects` withdraw the credentials of `subject`.
+fn revokes(effects: std.json.Value, subject: []const u8) bool {
+    for (effects.array.items) |e| {
+        if (std.mem.eql(u8, strField(e, "kind").?, "revoke") and std.mem.eql(u8, strField(e, "subject").?, subject)) return true;
+    }
+    return false;
 }
 
 /// Outside calls one op call may make.
@@ -1292,7 +1469,7 @@ const Harness = struct {
         g_fixed_now = "2026-12-15T12:00:00Z";
         h.app = .{
             .io = testing.io,
-            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
+            .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, .clients),
             .store = &h.store,
             .auto_approve = auto_approve,
             .externals = externals,
@@ -1366,7 +1543,7 @@ test "parseDescribe reads cost and the ops that never auto-approve" {
     try testing.expectEqual(@as(u32, 0), app.ops[1].cost);
     try testing.expectEqual(@as(usize, 1), app.no_auto_approve.len);
     try testing.expectEqualStrings("t.del", app.no_auto_approve[0]);
-    const routes = install(app, .{ .load = fake.load, .decide = fake.decide });
+    const routes = install(app, .{ .load = fake.load, .decide = fake.decide }, .clients);
     try testing.expectEqual(@as(u32, 10), routes[0].cost);
     try testing.expectError(error.InvalidDescribe, parseDescribe(a, "{\"ops\":[{\"name\":\"t\",\"doc\":\"\",\"input_schema\":{},\"output_schema\":{},\"effects\":[],\"idempotency\":\"none\",\"errors\":[],\"cost\":-1}]}"));
 }
@@ -1585,7 +1762,7 @@ test "queries: find, find_mine and pages; bad names, values and cursors" {
         fn f(a: std.mem.Allocator, t: *host.Tx, query: []const u8, caller: []const u8, next: *[]const u8) ![]const u8 {
             const qs = try std.json.parseFromSliceLeaky(std.json.Value, a, query, .{});
             var aw: std.Io.Writer.Allocating = .init(a);
-            if (try writeQueries(&aw.writer, a, t, &.{qs}, caller)) |p| return p.title;
+            if (try writeQueries(&aw.writer, a, t, &.{qs}, caller, 0)) |p| return p.title;
             const body = aw.written()[0 .. aw.written().len - 1]; // the comma
             const got = field(try std.json.parseFromSliceLeaky(std.json.Value, a, try std.fmt.allocPrint(a, "{{{s}}}", .{body}), .{}), "k").?;
             var out: std.ArrayList(u8) = .empty;
@@ -1616,6 +1793,90 @@ test "queries: find, find_mine and pages; bad names, values and cursors" {
     }) |c| try testing.expectEqualStrings(c[2], try run_(arena, &tx, c[0], c[1], &next));
     const second = try std.mem.concat(arena, u8, &.{ by_due, next, "\",\"where\":[{\"field\":\"owner\",\"compare\":\"eq\",\"value\":\"ann\"}]}" });
     try testing.expectEqualStrings("d", try run_(arena, &tx, second, "", &next));
+}
+
+test "queries: what is due, what an earlier query names, and sums" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var store = try host.Store.open(":memory:");
+    defer store.close();
+    var tx: host.Tx = .{ .store = &store, .arena = arena, .mode = .live, .op = "a.b", .id_seed = "k" };
+    for ([_][3][]const u8{
+        .{ "job", "a", "{\"id\":\"a\",\"who\":\"w2\",\"due\":2000,\"parts\":[\"w1\",\"w2\",\"\"]}" },
+        .{ "job", "b", "{\"id\":\"b\",\"who\":\"w1\",\"due\":2001}" },
+        .{ "job", "c", "{\"id\":\"c\",\"who\":\"gone\",\"n\":7}" },
+        .{ "who", "w1", "{\"id\":\"w1\",\"boss\":\"w2\",\"kind\":\"x\",\"cents\":5}" },
+        .{ "who", "w2", "{\"id\":\"w2\",\"kind\":\"y\",\"cents\":-2}" },
+        .{ "who", "w3", "{\"id\":\"w3\",\"kind\":\"x\"}" },
+    }) |r| try tx.insert(r[0], r[1], r[2]);
+    const page = "{\"kind\":\"page\",\"key\":\"p\",\"table\":\"job\",\"order\":\"\",\"desc\":false,\"limit\":9,\"after\":\"\",\"where\":[";
+    const row = "{\"kind\":\"by_id\",\"key\":\"p\",\"table\":\"job\",\"id\":\"";
+    const follow = "\"},{\"kind\":\"refs\",\"key\":\"k\",\"table\":\"who\",\"from\":\"p\",\"field\":\"";
+    const all = "{\"kind\":\"all\",\"key\":\"p\",\"table\":\"job\"},{\"kind\":\"refs\",\"key\":\"k\",\"table\":\"who\",\"from\":\"p\",\"field\":\"who\"}";
+    for ([_][2][]const u8{
+        .{ page ++ "{\"field\":\"due\",\"compare\":\"lte_now\",\"value\":null}]}", "p a" },
+        .{ row ++ "a" ++ follow ++ "who\"}", "p a k w2" },
+        .{ row ++ "a" ++ follow ++ "parts\"}", "p a k w1 w2" },
+        .{ row ++ "zz" ++ follow ++ "who\"}", "p k" },
+        .{ row ++ "b" ++ follow ++ "due\"}", "a query follows a field that holds no ids" },
+        .{ all, "p a b c k w2 w1" },
+        .{ all ++ ",{\"kind\":\"refs\",\"key\":\"m\",\"table\":\"who\",\"from\":\"k\",\"field\":\"boss\"}", "p a b c k w2 w1 m w2" },
+        .{ "{\"kind\":\"refs\",\"key\":\"k\",\"table\":\"who\",\"from\":\"p\",\"field\":\"who\"}", "a query follows one that did not run before it" },
+        .{ "{\"kind\":\"by_id\",\"key\":\"q\",\"table\":\"job\",\"id\":\"a\"}," ++ page ++ "{\"field\":\"due\",\"compare\":\"gt_loaded\",\"value\":{\"from\":\"q\",\"field\":\"due\"}}]}", "q a p b" },
+        .{ "{\"kind\":\"by_id\",\"key\":\"q\",\"table\":\"job\",\"id\":\"zz\"}," ++ page ++ "{\"field\":\"due\",\"compare\":\"gt_loaded\",\"value\":{\"from\":\"q\",\"field\":\"due\"}}]}", "q p a b c" },
+    }) |c| {
+        const qs = try std.json.parseFromSliceLeaky(std.json.Value, arena, try std.fmt.allocPrint(arena, "[{s}]", .{c[0]}), .{});
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        const got = if (try writeQueries(&aw.writer, arena, &tx, qs.array.items, "", 2000 * std.time.ns_per_ms)) |p| p.title else blk: {
+            var out: std.ArrayList(u8) = .empty;
+            const v = try std.json.parseFromSliceLeaky(std.json.Value, arena, try std.fmt.allocPrint(arena, "{{{s}}}", .{std.mem.trimEnd(u8, aw.written(), ",")}), .{});
+            for (v.object.keys(), v.object.values()) |k, loaded| {
+                if (out.items.len > 0) try out.append(arena, ' ');
+                try out.appendSlice(arena, k);
+                const rows: []const std.json.Value = if (loaded == .array) loaded.array.items else if (field(loaded, "rows")) |r| r.array.items else if (field(loaded, "Ok")) |r| &.{r} else &.{};
+                for (rows) |r| try out.print(arena, " {s}", .{strField(r, "id").?});
+            }
+            break :blk out.items;
+        };
+        try testing.expectEqualStrings(c[1], got);
+    }
+    for ([_][2][]const u8{
+        .{ "{\"kind\":\"sums\",\"key\":\"k\",\"table\":\"who\",\"by\":\"kind\",\"fields\":[\"cents\"]}", "\"k\":[{\"rows\":2,\"kind\":\"x\",\"cents\":5},{\"rows\":1,\"kind\":\"y\",\"cents\":-2}]," },
+        .{ "{\"kind\":\"sums\",\"key\":\"k\",\"table\":\"none\",\"by\":\"\",\"fields\":[\"cents\"]}", "\"k\":[{\"rows\":0,\"cents\":0}]," },
+    }) |c| {
+        const q = try std.json.parseFromSliceLeaky(std.json.Value, arena, c[0], .{});
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        try testing.expect(try writeQueries(&aw.writer, arena, &tx, &.{q}, "", 0) == null);
+        try testing.expectEqualStrings(c[1], aw.written());
+    }
+    // More rows than one page of the scan.
+    for (0..2500) |i| try tx.insert("many", try std.fmt.allocPrint(arena, "{d:0>5}", .{i}), try std.fmt.allocPrint(arena, "{{\"n\":{d}}}", .{i}));
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const many = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"kind\":\"sums\",\"key\":\"k\",\"table\":\"many\",\"by\":\"\",\"fields\":[\"n\"]}", .{});
+    try testing.expect(try writeQueries(&aw.writer, arena, &tx, &.{many}, "", 0) == null);
+    try testing.expectEqualStrings("\"k\":[{\"rows\":2500,\"n\":3123750}],", aw.written());
+}
+
+test "scheduled and admin ops are nobody's to call; the operator's table has the admin ops" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const describe = try std.mem.replaceOwned(u8, a, fake_describe, "\"problems\":[]", "\"problems\":[],\"every\":[{\"op\":\"t.sneaky\",\"every_ms\":1000}],\"admin\":[\"t.put\"]");
+    const app = try parseDescribe(a, describe);
+    try testing.expect(std.mem.indexOf(u8, app.ops_index, "t.sneaky") == null and std.mem.indexOf(u8, app.ops_index, "\"name\":\"t.put\"") == null);
+    const rt: Runtime = .{ .load = fake.load, .decide = fake.decide };
+    for ([_]Audience{ .clients, .operator }, [_]u16{ 404, 200 }) |who, status| {
+        var store = try host.Store.open(":memory:");
+        defer store.close();
+        const served: host.App = .{ .io = testing.io, .routes = install(app, rt, who), .store = &store };
+        try testing.expectEqual(status, served.handle(a, .{ .method = .POST, .path = "/op/t.put", .body = "{\"id\":\"x\",\"name\":\"n\"}", .idempotency_key = "k" }).status);
+        try testing.expectEqual(@as(u16, 404), served.handle(a, .{ .method = .POST, .path = "/op/t.sneaky", .body = "{}" }).status);
+        const every = for (served.routes) |r| {
+            if (r.every_ns) |ns| break ns;
+        } else 0;
+        try testing.expectEqual(@as(i64, std.time.ns_per_s), every);
+    }
 }
 
 test "indexes: ops' declarations joined by table" {
@@ -1736,7 +1997,7 @@ test "REST routes: bound from roc_describe and served by bifrost_host" {
     defer g_fixed_now = null;
     const app: host.App = .{
         .io = testing.io,
-        .routes = install(described, .{ .load = fake.load, .decide = fake.decide }),
+        .routes = install(described, .{ .load = fake.load, .decide = fake.decide }, .clients),
         .store = &store,
         .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },
     };
@@ -1875,7 +2136,7 @@ test "accounts: credentials, loaded.caller and loaded.request, notices, revoke, 
     defer g_fixed_now = null;
     const app: host.App = .{
         .io = testing.io,
-        .routes = install(described, .{ .load = acct.load, .decide = acct.decide }),
+        .routes = install(described, .{ .load = acct.load, .decide = acct.decide }, .clients),
         .store = &store,
         .context_headers = &.{"cf-ipcountry"},
         .docs = .{ .ops_index = described.ops_index, .descriptors = described.descriptors },

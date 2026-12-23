@@ -203,13 +203,13 @@ pub fn ingest(feed: host.Feed, arena: std.mem.Allocator, i: usize, event: []cons
         var aw: Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
         try w.writeByte('{');
-        if (galdr.writeQueries(w, arena, &tx, queries.array.items, "") catch |err| switch (err) {
+        if (galdr.writeQueries(w, arena, &tx, queries.array.items, "", now_ns) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.StoreFailed => return error.StoreFailed,
         }) |p| break :blk try std.fmt.allocPrint(arena, "{{\"ok\":false,\"error\":{f}}}", .{std.json.fmt(p.title, .{})});
         try w.writeAll("\"now\":");
         try galdr.writeJsonStr(w, try galdr.nowRfc3339(arena, now_ns));
-        try w.writeByte('}');
+        try w.print(",\"now_ms\":{d}}}", .{@divFloor(now_ns, std.time.ns_per_ms)});
 
         const decided = galdr.parseReply(arena, try g_runtime.ingest(g_runtime.ctx, arena, src.name, event, aw.written())) orelse
             break :blk "{\"ok\":false,\"error\":\"roc_ingest returned invalid JSON\"}";
@@ -705,7 +705,7 @@ fn httpPoll(t: *host.TaskCtx, i: usize) !void {
         if (got) |res| {
             if (!up) try emit(t, i, "{\"event\":\"connected\"}");
             up = true;
-            const extra = try std.fmt.allocPrint(t.arena(), ",\"status\":{d}", .{@intFromEnum(res.status)});
+            const extra = try std.fmt.allocPrint(t.arena(), ",\"status\":{d}", .{@backingInt(res.status)});
             try emit(t, i, try messageEvent(t.arena(), body.written(), extra));
         } else |err| {
             log.debug("source {s}: poll failed: {s}", .{ g_sources[i].name, @errorName(err) });

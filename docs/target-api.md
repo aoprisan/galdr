@@ -71,11 +71,13 @@ ops = [
 boundary, so `ops` can be one `List(Op)`. `errors` lists every error tag `decide` can
 return; the compiler checks each tag in `errors` and `next` against `decide`'s error type.
 An op without domain errors declares `errors: []` and uses `Op.NoErrors` as its error
-type. Optional input fields are Roc optional fields (`currency ?: Str`). `checks` states
+type. Optional input fields are Roc optional fields (`currency ?: Str`); a member that is always
+there but may be `null` is a `Maybe` (`note : Maybe(Str)`, `Given` or `Nothing`). `checks` states
 rules a type cannot (lengths, ranges, list sizes, allowed strings) with the JSON Pointer
 each one reports as `path` in a 400 `invalid_input`.
 `loaded` is a record: one field per query key (`by_id` gives `Try(row, [NotFound])`, `find`
-gives `List(row)`), plus `now` and `idempotency_key`, which the host adds. The working
+gives `List(row)`), plus `now` (a date), `now_ms` and `idempotency_key`, which the host adds. Two rows of one
+table need two keys: `Query.by_id_as("payer", "wallet", input.from)`. The working
 example is `examples/invoicing/main.roc`.
 
 Two behaviours come from the declaration and need no code in `decide`:
@@ -83,6 +85,8 @@ Two behaviours come from the declaration and need no code in `decide`:
 - **Approvals.** An op whose `effects` include `Money` or `Irreversible` waits for a
   human. A live call answers 202 `approval_required` with an approval URL, and
   `<app> approvals approve ID` runs it (agent-contract 2.2).
+- **Time.** `Op.every(op, 1000)`: the server calls the op itself. `Op.admin(op)`: only
+  `<app> call` does. `docs/schedules.md` has both, and the queries that go with them.
 - **Jobs.** `Op.job(Op.define({...}))` runs the op in the background. A live call with
   valid input answers 202 `job_started` with a job URL to poll or stream, and plan mode
   still answers at once (agent-contract 2.1).
