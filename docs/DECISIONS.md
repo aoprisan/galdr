@@ -2,6 +2,26 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-22: `Any`, and JSON names Roc cannot spell.
+  - `Any` is a type for a JSON value of any shape, in inputs, outputs and rows. Its schema is
+    `{}`, numbers keep their text, and more than 64 levels are refused.
+  - `Op.rename(op, "vat_id", "vat-id")` and `Service.rename` give a field another name in JSON,
+    at any depth. The host renames (`host/src/names.zig`): Roc sees only names it can spell,
+    and schemas, error pointers and the wire only the others. Rows keep Roc's names. A name
+    that starts with `_`, or is `untrusted`, is refused (rule rename-field).
+  - Not renamed: live messages (`reply`, `notify`, `publish`), source events, and the detail
+    of a domain error.
+- 2026-12-22: Ops that only read run beside other calls (`Route.reads_only`; bifrost's
+  decisions give the design), so Roc code runs on several threads. That is safe: Roc counts
+  references with atomic instructions (seen in the machine code), constants are not counted,
+  the host's allocator is thread-safe, and ops have no state. `just readers-check` checks
+  answers while 12 readers and a writer run.
+- 2026-12-22: Windows as `x64mingw`, not `x64win`: SQLite needs the C headers Zig ships for
+  MinGW only. The C runtime and import libraries are built by Zig itself from the sources it
+  carries (`host/tools/mingw_inputs.zig`), so `link-inputs.lock.json` stays the template's.
+  norn does not build for Windows, so `<app> sim` refuses there. CI builds the app on Linux
+  and runs it on Windows (`tests/smoke.py`).
+- 2026-12-22: Bundles are reproducible (`docs/release.md`).
 - 2026-12-22: What limits a server (bifrost pinned at `494e524`; its `docs/bench.md` has the
   numbers, for ops in Zig). A call's trace is written out after it lets go of the store.
   An op that reads a whole table stops the others while it reads, also as a job: use

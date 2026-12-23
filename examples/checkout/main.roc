@@ -12,22 +12,30 @@ import pf.Query
 import pf.Effect
 import pf.Id
 import pf.Check
+import pf.Any
 
 ## A provider with a form-encoded API and a bearer key, as Stripe has.
 payments = Service.form(Service.bearer(Service.http("pay.charge", Post, "https://payments.example/v1/customers/{customer}/charges", { id: "ch_planned" }), "PAYMENTS_KEY"))
 
-mail = Service.timeout_ms(Service.secret_header(Service.http("mail.send", Post, "https://mail.example/v1/messages", { id: "msg_planned" }), "X-Mail-Token", "MAIL_TOKEN"), 2000)
+## One whose members are called `To`, `TextBody` and `MessageID`, as Postmark's are.
+mail =
+	Service.http("mail.send", Post, "https://mail.example/v1/messages", { message_id: "msg_planned" })
+		->Service.secret_header("X-Mail-Token", "MAIL_TOKEN")
+		->Service.timeout_ms(2000)
+		->Service.rename("to", "To")
+		->Service.rename("text_body", "TextBody")
+		->Service.rename("message_id", "MessageID")
 
-Order : { order_id : Str, customer : Str, email : Str, total_cents : U64, status : Str, charge_id : Str }
+Order : { order_id : Str, customer : Str, email : Str, total_cents : U64, status : Str, charge_id : Str, shop_data ?: Any }
 
 Decision(out, err) : Try({ output : out, effects : List(Effect) }, err)
 
 ops : List(Op)
 ops = [
-	Op.define(
+	Op.rename(Op.define(
 		{
 			name: "order.create",
-			doc: "Record an unpaid order of `total_cents` (EUR) for the payment provider's `customer`; receipts go to `email`.",
+			doc: "Record an unpaid order of `total_cents` (EUR) for the payment provider's `customer`; receipts go to `email`. `shop-data` is any JSON the shop wants back with the order.",
 			effects: [Write],
 			idempotency: KeyRequired,
 			checks: |input| [Check.length("/customer", input.customer, 1, 100), Check.length("/email", input.email, 3, 200), Check.at_least("/total_cents", input.total_cents, 1)],
@@ -36,8 +44,8 @@ ops = [
 			errors: [],
 			next: [],
 		},
-	),
-	Op.define(
+	), "shop_data", "shop-data"),
+	Op.rename(Op.define(
 		{
 			name: "order.get",
 			doc: "Get one order: its status (unpaid or paid) and the charge that paid it.",
@@ -49,7 +57,7 @@ ops = [
 			errors: [OrderNotFound],
 			next: [],
 		},
-	),
+	), "shop_data", "shop-data"),
 	Op.calls(
 		Op.define(
 			{
@@ -71,18 +79,18 @@ ops = [
 	),
 ]
 
-create_order : { customer : Str, email : Str, total_cents : U64 }, { idempotency_key : Str } -> Decision({ order_id : Str }, Op.NoErrors)
+create_order : { customer : Str, email : Str, total_cents : U64, shop_data ?: Any }, { idempotency_key : Str } -> Decision({ order_id : Str }, Op.NoErrors)
 create_order = |input, loaded| {
 	order_id = Id.derive("ord", loaded.idempotency_key)
 	row : Order
-	row = { order_id, customer: input.customer, email: input.email, total_cents: input.total_cents, status: "unpaid", charge_id: "" }
+	row = { order_id, customer: input.customer, email: input.email, total_cents: input.total_cents, status: "unpaid", charge_id: "", shop_data: input.?shop_data ?? Null }
 	Ok({ output: { order_id }, effects: [Effect.insert("order", order_id, row)] })
 }
 
-get_order : { order_id : Str }, { order : Try(Order, [NotFound]) } -> Decision({ order_id : Str, status : Str, total_cents : U64, charge_id : Str }, [OrderNotFound])
+get_order : { order_id : Str }, { order : Try(Order, [NotFound]) } -> Decision({ order_id : Str, status : Str, total_cents : U64, charge_id : Str, shop_data : Any }, [OrderNotFound])
 get_order = |_input, loaded| {
 	o = loaded.order.map_err(|_| OrderNotFound)?
-	Ok({ output: { order_id: o.order_id, status: o.status, total_cents: o.total_cents, charge_id: o.charge_id }, effects: [] })
+	Ok({ output: { order_id: o.order_id, status: o.status, total_cents: o.total_cents, charge_id: o.charge_id, shop_data: o.?shop_data ?? Null }, effects: [] })
 }
 
 ## What a service answered: the body of a 2xx, or the refusal.
@@ -91,7 +99,7 @@ Answer(body) : Try(body, { status : U16, body : Str })
 ## The charge is there from the second decide on, the mails from the third.
 PayLoaded : {
 	order : Try(Order, [NotFound]),
-	external ?: { pay_charge : Answer({ id : Str }), receipt ?: Answer({ id : Str }), shop_copy ?: Answer({ id : Str }) },
+	external ?: { pay_charge : Answer({ id : Str }), receipt ?: Answer({ message_id : Str }), shop_copy ?: Answer({ message_id : Str }) },
 }
 
 ## Each decide repeats the calls already made and may add more. A refused charge becomes
@@ -108,10 +116,10 @@ pay_order = |_input, loaded| {
 			Err(_) => Ok({ output: { order_id: order.order_id, status: "unpaid", charge_id: "", receipt: "" }, effects: [charge] })
 			Ok(answers) => {
 				charged = answers.pay_charge.map_err(|refusal| PaymentDeclined({ reason: refusal.body }))?
-				receipt = Effect.external_as("receipt", "mail.send", { to: order.email, text: "Paid ${order.total_cents.to_str()} cents, charge ${charged.id}." })
-				shop_copy = Effect.external_as("shop_copy", "mail.send", { to: "shop@example.com", text: "Order ${order.order_id} is paid." })
+				receipt = Effect.external_as("receipt", "mail.send", { to: order.email, text_body: "Paid ${order.total_cents.to_str()} cents, charge ${charged.id}." })
+				shop_copy = Effect.external_as("shop_copy", "mail.send", { to: "shop@example.com", text_body: "Order ${order.order_id} is paid." })
 				sent = match answers.?receipt {
-					Ok(Ok(message)) => message.id
+					Ok(Ok(message)) => message.message_id
 					Ok(Err(refusal)) => "refused with ${refusal.status.to_str()}"
 					Err(_) => ""
 				}
@@ -147,7 +155,7 @@ expect {
 	second.contains("\"as\":\"receipt\"") and second.contains("charge ch_1")
 }
 expect pay(",\"external\":{\"pay_charge\":{\"Err\":{\"status\":402,\"body\":\"card_declined\"}}}") == "{\"ok\":false,\"error\":{\"code\":\"payment_declined\",\"detail\":{\"reason\":\"card_declined\"}}}"
-expect pay(",\"external\":{\"pay_charge\":{\"Ok\":{\"id\":\"ch_1\"}},\"receipt\":{\"Err\":{\"status\":422,\"body\":\"\"}},\"shop_copy\":{\"Ok\":{\"id\":\"m\"}}}").contains("\"receipt\":\"refused with 422\"")
+expect pay(",\"external\":{\"pay_charge\":{\"Ok\":{\"id\":\"ch_1\"}},\"receipt\":{\"Err\":{\"status\":422,\"body\":\"\"}},\"shop_copy\":{\"Ok\":{\"message_id\":\"m\"}}}").contains("\"receipt\":\"refused with 422\"")
 
 sources : List(Source)
 sources = []

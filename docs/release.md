@@ -24,7 +24,7 @@ just bundle
 4. `blueprint run sbom` writes the SPDX SBOM next to the archive.
 5. The release gate: it unpacks the archive into the Roc package cache under its hash,
    then builds the invoicing app from the **release URL** the way a user's app would.
-   The x64 and arm64 musl builds must both succeed, and the x64 binary runs
+   The x64 musl, arm64 musl and x64mingw builds must succeed, and the x64 binary runs
    `--check-host`, the replay fixtures and the whole agent-contract suite.
 
 The last line printed is the platform URL for the app header:
@@ -33,9 +33,11 @@ The last line printed is the platform URL for the app header:
 app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0.1.0/<hash>.tar.zst" }
 ```
 
-The archive name is a content hash. Rebuilding on the same machine gives the same
-name. CI and a local build do not: v0.1.0 is `3qenT1…` from CI and `3RmCMT…` locally,
-from the same commit. So the release URL is the one CI publishes, never a local one.
+The archive name is a content hash. `build-release` makes the host libraries the same bytes
+on every x86-64 Linux machine: it compiles on one CPU, because the names of some symbols say
+which compiler thread made them, with Zig's cache inside the checkout, and blanks the cache
+keys that static libraries hold (`host/tools/mingw_inputs.zig`). Two builds in different directories were compared
+file by file (2026-12-22). Before 0.7.0 a local build had another name than CI's. The release URL is the one CI publishes.
 
 ## Releases
 
@@ -54,9 +56,14 @@ from the same commit. So the release URL is the one CI publishes, never a local 
 
 ## Targets
 
-x64mac, arm64mac, x64musl, x64v1musl, arm64musl and arm64v1musl. There is no x64win: the
-host compiles SQLite, which needs libc headers that Zig does not ship for the msvc ABI
-(DECISIONS, M3).
+x64mac, arm64mac, x64musl, x64v1musl, arm64musl, arm64v1musl and x64mingw (Windows).
+There is no x64win: the host compiles SQLite, which needs libc headers that Zig does not
+ship for the msvc ABI. An x64mingw app needs nothing installed on Windows 10 or later, and
+`<app> sim` does not run there. Build one from any machine:
+
+```bash
+roc build main.roc --target=x64mingw --output=app.exe
+```
 
 ## Publishing
 

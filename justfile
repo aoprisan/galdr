@@ -34,6 +34,7 @@ test: check
     just refunds-check 18078
     just migrate-check 18073
     just operate-check 18072
+    just readers-check 18070
     roc build examples/accounts/main.roc --output=accounts
     just accounts-check 18077
     roc build examples/quotes/main.roc --output=quotes
@@ -48,6 +49,18 @@ services-check port:
     python3 tests/services_check.py ./checkout {{port}} httpz & a=$!; \
       python3 tests/services_check.py ./checkout $(({{port}} + 1)) std_io & b=$!; \
       ok=0; wait $a || ok=1; wait $b || ok=1; exit $ok
+
+# Roc ops on several threads at once (examples/invoicing, built as ./invoicing): readers
+# beside a writer, every answer checked, on both transports at once (PORT and PORT + 1).
+readers-check port:
+    python3 tests/readers_check.py ./invoicing {{port}} httpz & a=$!; \
+      python3 tests/readers_check.py ./invoicing $(({{port}} + 1)) std_io & b=$!; \
+      ok=0; wait $a || ok=1; wait $b || ok=1; exit $ok
+
+# bifrost's benchmark on Roc ops (bench/main.roc), with bifrost checked out next to this
+# repository (about 8 minutes; run it with nothing else running).
+bench transport="httpz" *args:
+    bench/run.sh ../bifrost/bench/matrix.py {{transport}} {{args}}
 
 # Every example in a simulated world (docs/simulation.md): `just sim`, `just sim 2000`.
 sim seeds="200":
@@ -215,7 +228,7 @@ serve-and-hurl port +files:
 # The platform bundle (.tar.zst) for every target, in `dir`, with an SBOM, plus the
 # release gate: the invoicing app, built from the bundle as a user would get it,
 # replays the fixtures and passes the whole contract suite (docs/release.md).
-bundle dir=".zig-cache/release-platform" version="0.4.0":
+bundle dir=".zig-cache/release-platform" version="0.7.0":
     #!/usr/bin/env bash
     set -euo pipefail
     blueprint run build-release
@@ -238,6 +251,7 @@ bundle dir=".zig-cache/release-platform" version="0.4.0":
     sed "1s|.*|app [ops, sources, migrations] { pf: platform \"$url\" }|" examples/invoicing/main.roc > "$app/main.roc"
     roc build "$app/main.roc" --output="$app/invoicing"
     roc build "$app/main.roc" --target=arm64musl --output="$app/invoicing-arm64"
+    roc build "$app/main.roc" --target=x64mingw --output="$app/invoicing.exe"
     "$app/invoicing" --check-host
     "$app/invoicing" replay examples/invoicing/fixtures/traces/*.json
     just contract-fetch

@@ -59,7 +59,9 @@ run! = |output| {
 	for target in Bundle.bundle_targets {
 		host = Bundle.host_library(target)
 		$sources = $sources.append({ name: "targets/${target}/${host}", from: Path.join(cwd, "platform/targets/${target}/${host}") })
-		for item in names!(Path.join(tree, "targets/${Bundle.input_target(target)}"))? {
+		# Zig builds the x64mingw inputs (host/tools/mingw_inputs.zig); the others are locked.
+		inputs = if (target == "x64mingw") Path.join(cwd, "platform/targets/x64mingw") else Path.join(tree, "targets/${Bundle.input_target(target)}")
+		for item in names!(inputs)?.drop_if(|name| name == host) {
 			$sources = $sources.append({ name: "targets/${target}/${item}", from: Path.join(cwd, "platform/targets/${target}/${item}") })
 		}
 	}

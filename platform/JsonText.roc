@@ -12,6 +12,10 @@ JsonText := [].{
 		"{${Str.join_with(members, ",")}}"
 	}
 
+	## A field's Roc and JSON names, as the host reads them.
+	rename : { field : Str, json_name : Str } -> Str
+	rename = |r| object([("roc", str(r.field)), ("json", str(r.json_name))])
+
 	## A JSON array from already-encoded items.
 	array : List(Str) -> Str
 	array = |items| "[${Str.join_with(items, ",")}]"

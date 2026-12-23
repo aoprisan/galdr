@@ -9,6 +9,7 @@
 const std = @import("std");
 const host = @import("bifrost_host");
 const outside = @import("outside.zig");
+const rename = @import("names.zig");
 pub const sources = @import("sources.zig");
 
 /// The outside services ops reach through `Effect.external` (`outside.zig`).
@@ -63,6 +64,9 @@ pub const OpInfo = struct {
     trace: ?host.TraceMode = null,
     /// The HTTP services the op may call (`Op.calls`).
     services: []const outside.Http = &.{},
+    /// Fields called something else in JSON than in Roc (`Op.rename`). The schemas in
+    /// `value` have the JSON names.
+    renames: []const rename.Rename = &.{},
 
     pub const Live = struct { command: []const u8, connect: bool };
 
@@ -138,6 +142,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     const items = ops_v.array.items;
     if (items.len > max_ops) return error.TooManyOps;
 
+    var rename_problems: std.ArrayList([]const u8) = .empty;
     const ops = try gpa.alloc(OpInfo, items.len);
     const descs = try gpa.alloc(host.Descriptor, items.len);
     for (items, ops, descs) |d, *op, *desc| {
@@ -158,6 +163,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             e.* = .{ .code = code, .title = if (strField(ev, "title")) |t| t else try titleOf(gpa, code), .next = next };
         }
         const pages = try liftCursor(gpa, d);
+        const renames = try renameSchemas(gpa, name, d, root.object.get("renames"), &rename_problems);
         var gated: std.ArrayList(host.EffectKind) = .empty;
         if (classes.contains(.money)) try gated.append(gpa, .money);
         if (classes.contains(.irreversible)) try gated.append(gpa, .irreversible);
@@ -180,6 +186,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
             .gated = gated.items,
             .cost = cost,
             .auth = auth,
+            .renames = renames,
         };
         desc.* = .{ .name = name, .json = doc_json };
     }
@@ -192,6 +199,7 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
         problems = out;
     }
 
+    if (rename_problems.items.len > 0) problems = try std.mem.concat(gpa, []const u8, &.{ problems, rename_problems.items });
     if (root.object.get("http")) |h| problems = try bindRoutes(gpa, ops, h, problems);
     const srcs = try sources.parse(gpa, root);
     const src_problems = try sources.problems(gpa, srcs);
@@ -306,6 +314,28 @@ pub fn parseDescribe(gpa: std.mem.Allocator, json: []const u8) DescribeError!App
     }
     aw.writer.writeAll("]") catch return error.OutOfMemory;
     return .{ .ops = ops, .problems = problems, .no_auto_approve = no_auto, .ops_index = aw.written(), .descriptors = public.items, .sources = srcs, .services = services.items, .indexes = indexes.items, .migrations = moves.items };
+}
+
+/// Op `name`'s renames, applied to its schemas in `d`.
+fn renameSchemas(gpa: std.mem.Allocator, name: []const u8, d: std.json.Value, list: ?std.json.Value, problems: *std.ArrayList([]const u8)) DescribeError![]const rename.Rename {
+    const all = list orelse return &.{};
+    if (all != .array) return error.InvalidDescribe;
+    const fields = for (all.array.items) |v| {
+        if (std.mem.eql(u8, try str(v, "op"), name)) break field(v, "fields") orelse return error.InvalidDescribe;
+    } else return &.{};
+    var why: ?[]const u8 = null;
+    const renames = try rename.parse(gpa, fields, &why);
+    const found = try gpa.alloc(bool, renames.len);
+    @memset(found, false);
+    for ([_][]const u8{ "input_schema", "output_schema" }) |key| {
+        const schema = d.object.getPtr(key) orelse return error.InvalidDescribe;
+        if (try rename.schema(gpa, renames, schema, found)) |clash| why = try std.fmt.allocPrint(gpa, "two fields would be called \"{s}\" in {s}", .{ clash, key });
+    }
+    for (renames, found) |r, f| if (!f and why == null) {
+        why = try std.fmt.allocPrint(gpa, "no field is called \"{s}\"", .{r.roc});
+    };
+    if (why) |w| try problems.append(gpa, try std.fmt.allocPrint(gpa, "{s}: {s} (rule rename-field)", .{ name, w }));
+    return renames;
 }
 
 /// Add an index to its table's; several ops may declare the same one.
@@ -497,6 +527,8 @@ pub fn install(app: App, runtime: Runtime) []const host.Route {
         .call = trampolines[i],
         .idempotency_key_required = op.key_required,
         .gated_effects = op.gated,
+        // Roc counts references atomically, so its code may run on several threads.
+        .reads_only = op.classes.count() == 1 and op.classes.contains(.read),
         .job = op.job,
         .cost = op.cost,
         .http = op.http,
@@ -553,7 +585,12 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
     // 0. The host passes the caller and the request context as the input members
     // `_caller` and `_request`; Roc ops get them in `loaded` instead.
     const split = try splitInput(arena, c.body);
-    const input = split.input;
+    var bad_path: []const u8 = "";
+    const input = if (op.renames.len == 0) split.input else (try rename.rewrite(arena, op.renames, field(op.value, "input_schema"), split.input, .to_roc, &bad_path)) orelse {
+        var p = host.Problem.framework(400, "invalid_input", "unknown field");
+        p.path = bad_path;
+        return .{ .err = p };
+    };
 
     // 1. load: input -> queries.
     const load_json = try g_runtime.load(g_runtime.ctx, arena, op.name, input);
@@ -738,7 +775,9 @@ fn runOp(op: *const OpInfo, c: *const host.Call) RunError!host.Outcome {
             if (kv.value == .string and kv.value.string.len > 0) next_cursor = kv.value.string;
         }
     }
-    return .{ .ok = .{ .data = try std.json.Stringify.valueAlloc(arena, data, .{}), .next_cursor = next_cursor } };
+    var body: []const u8 = try std.json.Stringify.valueAlloc(arena, data, .{});
+    if (op.renames.len > 0) body = (try rename.rewrite(arena, op.renames, field(op.value, "output_schema"), body, .to_json, &bad_path)).?;
+    return .{ .ok = .{ .data = body, .next_cursor = next_cursor } };
 }
 
 /// Run `queries` (from `roc_load` or `roc_ingest_load`) on `tx` and write each result
@@ -1087,7 +1126,10 @@ fn problemFrom(arena: std.mem.Allocator, op: *const OpInfo, reply: std.json.Valu
     const code = strField(e, "code") orelse return internal("Roc error without a code", false);
     if (std.mem.eql(u8, code, "invalid_input")) {
         var p = host.Problem.framework(400, "invalid_input", strField(e, "title") orelse "Invalid input");
-        p.path = strField(e, "path") orelse "";
+        p.path = try rename.renamePointer(arena, op.renames, strField(e, "path") orelse "");
+        for (op.renames) |r| if (std.mem.eql(u8, p.title, try std.fmt.allocPrint(arena, "missing required field {s}", .{r.roc}))) {
+            p.title = try std.fmt.allocPrint(arena, "missing required field {s}", .{r.json});
+        };
         return p;
     }
     if (std.mem.eql(u8, code, "internal")) {
