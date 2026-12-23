@@ -4,7 +4,7 @@ platform ""
 		sources : List(Source),
 		migrations : List(Migration),
 	}
-	exposes [Any, Check, Effect, Id, Migration, Op, Page, Query, Service, Source]
+	exposes [Any, Check, Effect, Id, Maybe, Migration, Op, Page, Query, Service, Source]
 	packages {}
 	provides {
 		"roc_describe": describe_for_host,
@@ -36,6 +36,7 @@ import Source
 import Service
 import Migration
 import Any
+import Maybe
 import JsonText
 
 ## Every op descriptor, plus contract problems, as JSON. Called once by the host at
@@ -51,6 +52,7 @@ describe_for_host = |{}|
 		("http", JsonText.array(ops.keep_oks(Op.http_json))),
 		("context", JsonText.array(ops.keep_oks(Op.context_json))),
 		("live", JsonText.array(ops.keep_oks(Op.live_json))),
+		("every", JsonText.array(ops.keep_oks(Op.every_json))),
 		("trace", JsonText.array(ops.keep_oks(Op.trace_json))),
 		("calls", JsonText.array(ops.keep_oks(Op.calls_json))),
 		("renames", JsonText.array(ops.keep_oks(Op.renames_json))),

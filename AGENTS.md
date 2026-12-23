@@ -8,7 +8,7 @@ first. The agent-contract Hurl suite is the acceptance test.
 
 ```
 platform/          Roc side: main.roc (header, no hosted effects), Op.roc, Query.roc,
-                   Effect.roc, Id.roc, Migration.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
+                   Effect.roc, Id.roc, Maybe.roc, Migration.roc; internal Codec.roc (JSON parse + schemas), JsonText.roc
 host/              Zig side: built from roc-platform-template-zig, imports bifrost_host
                    outside.zig: HTTP services (docs/services.md); sim.zig: `<app> sim`, the app under norn (docs/simulation.md)
 examples/invoicing the reference app from reference-app/invoicing.md in the contract repo
@@ -16,6 +16,7 @@ examples/refunds   a small app for Money effects (invoice.refund)
 examples/accounts  a small app for accounts, request context, raw bodies and the live channel
 examples/quotes    a septar-shaped quote relay: sources, live topics, quiet reads
 examples/checkout  outside services: a charge, then receipts (docs/services.md)
+examples/economy   a game's economy with fehu-economy's API: scheduled and operator ops (docs/economy.md)
 examples/*/sim.json the scenario each example is simulated with
 scripts/           helper .roc scripts (blueprint style), schema/codec generation if needed
 ```
@@ -51,6 +52,7 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 | `just accounts-check PORT` | Runs `examples/accounts` (credentials, request context, raw bodies, the live channel) end to end on both transports (part of `just test`). |
 | `just quotes-check PORT` | Runs `examples/quotes` (sources, an MQTT sink against a fake broker, live topics, quiet reads, SIGTERM) on both transports (part of `just test`). |
 | `just services-check PORT` | Runs `examples/checkout` against fake payment and mail services on both transports (part of `just test`). |
+| `just economy-check PORT` | Runs `examples/economy` on both transports: rules, races, the answers of fehu's Rust server, kills (part of `just test`; `just economy` on an optimized build). |
 | `just readers-check PORT` | Roc ops on several threads: 12 readers beside a writer, every answer checked (part of `just test`). |
 | `just bench` | bifrost's benchmark on `bench/main.roc`, from the bifrost checkout next to this one (about 8 minutes, alone on the machine). |
 | `just refunds-check PORT` | Runs a `Money` effect end to end on `examples/refunds` (part of `just test`). |
@@ -166,7 +168,13 @@ scripts/           helper .roc scripts (blueprint style), schema/codec generatio
 - [x] **M27: files, countries, operator ops.** `Service.multipart`, `Service.secret_query`,
       `Service.answer_failures`, `Service.geoip` (`GALDR_GEOIP`), `Op.operator` and
       `<app> call`, for the Garden game's server. Checked by `just services-check`.
-- [ ] **M28: next.** Candidates: renames in live messages and source events; the roc-awesome
+- [x] **M28: an economy, and work at a time.** `Op.every`, `call --as`,
+      `Query.refs`, `Query.sums`, `Query.by_id_as`, `Query.lte_now`, `Query.gt_loaded`,
+      `Maybe`, `loaded.now_ms`, several credentials in one call (`docs/schedules.md`).
+      `examples/economy` serves fehu-economy's API; `just economy-check` gets the same digest
+      of answers from the Rust, the Zig and the Roc server on both transports, and
+      `sim.json` runs it under faults (`setup` steps and `after_ms`). Checked 2026-12-23.
+- [ ] **M29: next.** Candidates: renames in live messages and source events; the roc-awesome
       entry (the maintainer's).
 
 ## Definition of done

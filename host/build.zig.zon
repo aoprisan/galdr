@@ -5,8 +5,8 @@
     .dependencies = .{
         // bifrost_host: transport, store, idempotency, plan/commit (agent-contract).
         .bifrost = .{
-            .url = "git+https://github.com/aoprisan/bifrost#v0.11.1",
-            .hash = "bifrost-0.11.1-IQych2TeDQBUMBbTPtfZyx7ta-CTNdmaUkBUDrSo65UR",
+            .url = "git+https://github.com/aoprisan/bifrost#026cbcdaa19e51114d5ff8338deaba7921ac77b6",
+            .hash = "bifrost-0.11.1-IQychyB9DgDJ4RD2gwqrjb6QbzTcLxUxjWNXVW4zKTmt",
         },
         // The simulated world behind `<app> sim` (docs/simulation.md). It asks for Zig
         // 0.17.1, which its tests need; the library builds on 0.17.0 as well.
