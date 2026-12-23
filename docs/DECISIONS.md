@@ -2,6 +2,10 @@
 
 Newest first: date, decision, why.
 
+- 2026-12-23: CI and the release take Zig from one of its community mirrors
+  (`scripts/fetch-zig.sh`) and cache it. ziglang.org did not answer for over 15 minutes, and
+  nothing could be tested or released. Which bytes are used does not change: the script and then
+  Blueprint check them against `Blueprint.lock`. ziglang.org is still asked when no mirror has them.
 - 2026-12-23: Version 0.8.1 pins bifrost `v0.11.1`. A good token was answered 401 now and then,
   because the check did not wait for the database's write lock. A token that cannot be checked is
   now a 500 with `retryable` true.
