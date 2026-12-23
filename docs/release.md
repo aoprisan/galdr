@@ -36,8 +36,8 @@ app [ops] { pf: platform "https://github.com/aoprisan/galdr/releases/download/v0
 The archive name is a content hash. `build-release` makes the host libraries the same bytes
 on every x86-64 Linux machine: it compiles on one CPU, because the names of some symbols say
 which compiler thread made them, with Zig's cache inside the checkout, and blanks the cache
-keys that static libraries hold (`host/tools/mingw_inputs.zig`). Two builds in different directories were compared
-file by file (2026-12-22). Before 0.7.0 a local build had another name than CI's. The release URL is the one CI publishes.
+keys that static libraries hold (`host/tools/mingw_inputs.zig`). CI's bundle of `3155b3f` and one built on another
+machine had the same SHA-256 (2026-12-23). Before 0.7.0 a local build had another name than CI's. The release URL is the one CI publishes.
 
 ## Releases
 
