@@ -74,7 +74,7 @@ Start with `AGENTS.md`. The target API is in `docs/target-api.md`, and toolchain
 ## Run the Elm invoicing app
 
 With the normal Galdr toolchain and linker inputs installed, put Zig 0.17.0
-and Elm 0.19.1 on PATH. Check out Bifrost v0.11.0 alongside Galdr at
+and Elm 0.19.1 on PATH. Check out Bifrost v0.11.1 alongside Galdr at
 `../bifrost`. Run `just ledger` and open [Ledger](http://127.0.0.1:18128/ui).
 The example uses a separate `ledger.sqlite` database. Search for or create a
 customer, select the customer and save a draft invoice with one or more lines.

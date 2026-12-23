@@ -30,6 +30,13 @@ jobs:
           key: linker-inputs-${{ runner.os }}-${{ hashFiles('link-inputs.lock.json') }}
       - name: Toolchain versions
         run: roc version && blueprint --version
+      # Blueprint's downloads, so that most runs ask nobody for Zig; without them, a mirror.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/blueprint/v1/artifacts
+          key: blueprint-artifacts-${{ runner.os }}-${{ hashFiles('Blueprint.lock') }}
+      - name: Zig from a mirror
+        run: scripts/fetch-zig.sh
       - name: Linker inputs
         run: blueprint run fetch-link-inputs
       - name: Check
